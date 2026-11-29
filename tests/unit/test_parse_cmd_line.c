@@ -1253,6 +1253,24 @@ void test_forward_port_too_many(void) {
   caged_opts_free(&opts);
 }
 
+/* The forward list is the only one the parser allocates that caged_opts_free
+   used to leave behind; valgrind is what fails when it does. */
+void test_opts_free_releases_forward_ports(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--loopback-only", "--allow-network-sockets",
+                  "--allow-connect-tcp", "--forward-port", "8080", "--", "sh",
+                  NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.forward_ports != NULL);
+
+  caged_opts_free(&opts);
+  assert(opts.forward_ports == NULL);
+  assert(opts.n_forward == 0);
+  assert(opts.cap_forward == 0);
+}
+
 int main(void) {
   test_mount_ro();
   test_ro_only_one_value();
@@ -1344,6 +1362,7 @@ int main(void) {
   test_forward_port_invalid();
   test_forward_port_duplicate_sandbox_port();
   test_forward_port_too_many();
+  test_opts_free_releases_forward_ports();
 
   printf("OK\n");
   return 0;

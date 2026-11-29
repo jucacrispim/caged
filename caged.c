@@ -46,6 +46,7 @@ void caged_opts_free(struct caged_opts *opts) {
   free(opts->bind_ports);
   free(opts->env);
   free(opts->mount_ro);
+  free(opts->forward_ports);
   opts->r_dir = NULL;
   opts->rw_dir = NULL;
   opts->connect_ports = NULL;
