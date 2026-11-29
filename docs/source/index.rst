@@ -37,8 +37,9 @@ Features
   SysV IPC comes back with ``--allow-sysv-ipc``.
 - **Namespaces, opt-in**: ``--loopback-only`` gives the command a network stack
   with nothing but loopback. ``--private-tmp`` and ``--private-shm`` give it a
-  private ``/tmp`` and ``/dev/shm``. All three need an unprivileged user
-  namespace.
+  private ``/tmp`` and ``/dev/shm``. ``--private-proc`` gives it a ``/proc`` of
+  its own, mounted by a PID 1 that also runs the command. All four need an
+  unprivileged user namespace.
 - **Limits**: core dumps are disabled, inherited descriptors above stderr are
   closed, and ``--max-procs`` sets ``RLIMIT_NPROC``.
 - **Environment**: cleared by default. Only ``PATH``, ``HOME``, ``LANG`` and

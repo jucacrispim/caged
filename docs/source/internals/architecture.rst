@@ -1,14 +1,15 @@
 Architecture
 ============
 
-caged is split in eight files: six for the sandbox and two for the command-line
-front end.
+caged is split in a library of seven files and a command-line front end of
+three, with the declarations shared through four headers.
 
 ``caged.h``
     The public interface. It holds ``enum caged_return``, ``struct caged_opts``,
     the diagnostics globals (``seccomp_detail``, ``seccomp_failed_family``,
     ``seccomp_failed_syscall``, ``abi_found``), the declarations of
-    ``caged_setup``, ``caged_strreturn`` and ``caged_opts_free``, which are the
+    ``caged_setup``, ``caged_setup_pid1``, ``caged_supervise``,
+    ``caged_strreturn`` and ``caged_opts_free``, which are the
     pieces a program embedding caged needs, and the ``LANDLOCK_*`` fallback
     macros the headers of an older system lack.
 
@@ -39,15 +40,29 @@ front end.
     What the command inherits by default, the ``--env`` overrides and the
     replacement of ``environ``.
 
+``forward.c``
+    The ``--forward-port`` relay: the channel that carries the listeners to the
+    proxy, the ``poll`` loop, and the ``splice`` pump that moves bytes.
+
+``pid1.c``
+    The private ``/proc``: the read-only procfs mount, the drop of capabilities
+    that follows it, the fork of the command as PID 2, and the shim that
+    forwards signals and translates the exit status.
+
 ``cli.h`` / ``cli.c``
     The command-line front end proper: ``parse_cmd_line``, ``print_help`` and
     the ABI warnings, plus the ``push_*`` list helpers the parser uses. None
     of it is part of the sandbox. ``cli_internal.h`` declares the helpers the
     unit tests drive directly.
 
+``supervisor.c``
+    The supervisor of a private ``/proc``: it forks the PID 1, forwards it the
+    signals the caller sends and translates the status that comes back.
+
 ``main.c``
-    The executable: ``die`` and ``main``. It parses ``argv``, calls
-    ``caged_setup``, prints the ABI warnings and ``execvpe``\\s the command.
+    The executable: ``die``, ``start_proxy``, ``run_two_stage`` and ``main``. It
+    parses ``argv``, calls ``caged_setup`` or the two-stage pair, prints the ABI
+    warnings and ``execvpe``\\s the command.
     It holds no policy of its own, so another front end can replace it.
 
 The unit tests link the objects and include ``caged_internal.h`` and
@@ -80,15 +95,17 @@ The setup is a one-way funnel:
    always, plus ``RLIMIT_NPROC`` when ``--max-procs`` was given. First, so the
    setup itself runs with them.
 2. **Build the namespaces of the sandbox** (``setup_namespaces``), only with
-   ``--loopback-only``, ``--private-tmp`` or ``--private-shm``: the user
-   namespace and the id maps, the mount namespace with the private ``/tmp``
-   and/or ``/dev/shm``, the network namespace
-   with loopback up, and the capabilities dropped. It has to happen before the
-   policy layers: it needs the capabilities only a fresh user namespace
-   provides, the ``/proc`` entries Landlock would deny, and an ``unshare`` the
-   seccomp filter denies. And ``--private-tmp`` has to be in place before the
-   filesystem rules, so that a ``/tmp`` grant names the private directory (see
-   `Namespaces of the sandbox itself`_).
+   ``--loopback-only``, ``--private-tmp``, ``--private-shm`` or
+   ``--private-proc``: the user namespace and the id maps, the mount namespace
+   with the private ``/tmp``, ``/dev/shm`` and/or ``/proc``, the network
+   namespace with loopback up, and the capabilities dropped. It has to happen
+   before the policy layers: it needs the capabilities only a fresh user
+   namespace provides, the ``/proc`` entries Landlock would deny, and an
+   ``unshare`` the seccomp filter denies. And ``--private-tmp`` has to be in
+   place before the filesystem rules, so that a ``/tmp`` grant names the private
+   directory (see `Namespaces of the sandbox itself`_). With
+   ``--private-proc`` the drop waits for the PID 1, and the pid namespace is the
+   last piece of this step.
 3. **Probe the ABI** with ``check_abi()`` (``landlock_create_ruleset`` with
    ``attr == NULL`` and the version flag).
 4. **Enforce the ABI floor** (``abi_satisfies``): when ``--require-abi N`` was
@@ -117,9 +134,9 @@ The three Landlock syscalls have no glibc wrapper, so they are issued raw with
 Namespaces of the sandbox itself
 --------------------------------
 
-``--loopback-only``, ``--private-tmp`` and ``--private-shm`` add a layer that is
-not a policy: ``setup_namespaces`` puts the process in a user namespace of its
-own, builds the private ``/tmp`` and/or ``/dev/shm``
+``--loopback-only``, ``--private-tmp``, ``--private-shm`` and ``--private-proc``
+add a layer that is not a policy: ``setup_namespaces`` puts the process in a
+user namespace of its own, builds the private ``/tmp`` and/or ``/dev/shm``
 (``setup_private_tmp``/``setup_private_shm``) and/or the private network
 (``setup_netns``), and drops every capability. It runs at step 2 of the funnel,
 before Landlock and seccomp, because every piece of it would be refused
@@ -181,13 +198,12 @@ the host those grants would cover world-writable directories the whole session
 can write to. The two flags share one mount namespace, so asking for both is
 still a single ``unshare(CLONE_NEWNS)`` and a single ``mount("/", ...)``.
 
-There is no ``fork`` anywhere: the namespaces are created in place, which is
-what keeps ``caged_setup`` usable as a library (a pid namespace would need the
-first child to be PID 1 and a re-exec). The two costs are that ``/proc`` has to
-be usable during the setup (a ``caged`` running inside another sandbox that
+There is no ``fork`` in the options above, which is what keeps ``caged_setup``
+usable as a library. The two costs are that ``/proc`` has to be
+usable during the setup (a ``caged`` running inside another sandbox that
 denies it fails with ``CAGED_ERR_USERNS_MAP`` instead of degrading), and that
 ``unshare(CLONE_NEWUSER)`` fails with ``EINVAL`` in a multi-threaded process,
-so ``--tsync`` cannot be combined with any of the three options.
+so ``--tsync`` cannot be combined with any of them.
 
 All of it is fail-closed and each step has its own code
 (``CAGED_ERR_USERNS_UNAVAILABLE``, ``CAGED_ERR_USERNS_MAP``,
@@ -196,6 +212,48 @@ wrapper can tell an AppArmor-restricted host from a broken ``/proc`` from a
 failed ioctl. Nothing here can be released by an option: an unprivileged user
 namespace hands out ``CAP_SYS_ADMIN`` inside it, which is a whole class of
 kernel attack surface, and the command gets none of it.
+
+A private ``/proc`` takes two processes
+---------------------------------------
+
+``--private-proc`` reuses the user and mount namespaces above and adds a pid
+namespace, which is the one piece that cannot be built in place. ``unshare``
+leaves the caller where it is and moves only the children created after it, and
+only the PID 1 of the namespace can mount a procfs. The shape is::
+
+  caged (supervisor, host pidns) -> fork -> shim (PID 1) -> fork -> command (PID 2)
+
+The funnel splits in two around that fork:
+
+1. ``caged_setup_pid1`` runs the first stage in the process that is about to
+   fork: resource limits, the namespaces above with the capability drop
+   deferred, the forwarded ports, and ``unshare(CLONE_NEWPID)`` last.
+2. The front end forks. ``caged_supervise`` stays behind and forwards the
+   signals it receives; the child continues.
+3. ``caged_pid1_setup`` runs in the PID 1: it mounts the procfs, drops every
+   capability, and calls the same second stage ``caged_setup`` uses.
+
+The order inside that third step is the opposite of the in-place options:
+**the mount comes first, the drop right after**. A procfs can be mounted only
+with ``CAP_SYS_ADMIN`` in the user namespace that owns the pid namespace, and
+the drop is what keeps the now readable ``/proc/sys/net`` from being writable:
+a net namespace makes those sysctls namespace-local, and the capability that
+guards them is gone by the time the command runs.
+
+The command cannot be the PID 1. The kernel discards signals with a default
+action sent to a ``SIGNAL_UNKILLABLE`` task, and ``execve`` resets handlers to
+that default, so a command running as PID 1 ignores ``SIGTERM``. The shim runs
+it as PID 2 and forwards ``SIGINT``, ``SIGTERM``, ``SIGHUP``, ``SIGQUIT`` and
+``SIGWINCH``.
+
+``SIGWINCH`` is forwarded for a second reason: without a controlling terminal
+the kernel does not deliver it to the command, so a terminal resize would never
+arrive. The same absence costs job control, because ``TIOCSCTTY`` checks
+``CAP_SYS_ADMIN`` against the initial user namespace and the cage has none.
+
+The status translation follows from ``SIGNAL_UNKILLABLE``: a command killed by
+signal N becomes ``128 + N``, since neither the shim nor the supervisor can
+re-raise the signal against itself.
 
 Main and the testable core
 --------------------------
@@ -539,7 +597,7 @@ Going further
 -------------
 
 Embedding caged in another program is documented in :doc:`../library`: ``make
-lib`` builds ``build/libcaged.a`` from the five sandbox objects.
+lib`` builds ``build/libcaged.a`` from the seven sandbox objects.
 
 Two cleanups remain. ``apply_seccomp`` builds and installs the filter in one
 go; separating a side-effect-free ``build_seccomp_ctx`` from an

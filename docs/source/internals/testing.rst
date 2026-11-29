@@ -89,14 +89,15 @@ Coverage
 ``make coverage`` compiles the production objects with ``--coverage`` and
 ``-fcondition-coverage``, links the test binaries against them, runs them, and
 calls ``gcovr`` with one filter per measured file. The gate fails below **100%**
-on lines, branches, decisions and functions, for the six files (``caged.c``,
-``landlock.c``, ``seccomp.c``, ``namespaces.c``, ``env.c``, ``cli.c``)
-separately. Out-of-memory paths (a failing ``realloc``) are covered by mocking,
-not excluded.
+on lines, branches, decisions and functions, for the eight files (``caged.c``,
+``landlock.c``, ``seccomp.c``, ``namespaces.c``, ``env.c``, ``cli.c``,
+``forward.c``, ``pid1.c``, ``supervisor.c``) separately. Out-of-memory paths (a
+failing ``realloc``) are covered by mocking, not excluded.
 
-Only two regions carry ``GCOV_EXCL``: the body of ``die`` and ``main``, both in
-``main.c``, which is not measured. Both are exercised by the functional tests
-instead.
+Only three regions carry ``GCOV_EXCL``: the body of ``die`` and ``main`` in
+``main.c``, and the child side of the ``fork`` in ``pid1.c``, which ends in
+``execve``. None of them is measured. All three are exercised by the functional
+tests instead.
 
 ``GCOV_EXCL`` is used only when explicitly requested; it is not a way to dodge a
 hard-to-test branch.

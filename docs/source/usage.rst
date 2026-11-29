@@ -44,6 +44,19 @@ Filesystem
     1777), in the same mount namespace ``--private-tmp`` uses. See
     `Private /tmp`_.
 
+``--private-proc``
+    Give the command a ``/proc`` of its own, mounted read-only by a PID 1 that
+    also runs the command. It grants read access on ``/proc``. See
+    `Private /proc`_.
+
+.. note::
+
+   ``/dev/null`` is a path like any other and stays denied until you grant it.
+   A shell redirects a background job's stdin from ``/dev/null``, so
+   ``sh -c 'cmd & wait'`` fails inside the cage with ``cannot open
+   /dev/null``. Add ``--ro /dev/null`` when the command starts background
+   jobs.
+
 .. _private-tmp:
 
 Private /tmp
@@ -100,6 +113,70 @@ names the sandbox's own shared memory. There is no bind form: use
    fails with ``error writing the user namespace id maps``. And ``unshare``
    needs a single-threaded process, so ``--tsync`` cannot be combined with
    them. Both flags share one mount namespace when used together.
+
+.. _private-proc:
+
+Private /proc
+~~~~~~~~~~~~~
+
+The ``/proc`` of the host lists every process of the machine, and
+``/proc/<pid>/environ`` of the processes of your user is readable. caged denies
+``/proc`` by default.
+
+``--private-proc`` mounts a new procfs over ``/proc``, read-only, and grants
+read access to it. The command is PID 2, under a PID 1 that caged forks:
+
+.. code-block:: sh
+
+   $ ./build/caged --ro /usr --private-proc -- sh -c \
+         'grep -E "^(Name|Pid|PPid|NSpid):" /proc/self/status'
+   Name:	sh
+   Pid:	2
+   PPid:	1
+   NSpid:	2
+
+Only the PID 1 of a pid namespace can mount a procfs. caged unshares a pid
+namespace, forks a shim that becomes PID 1, and the shim forks your command as
+PID 2. The command cannot be the PID 1: the kernel drops default signal actions
+there, so ``SIGTERM`` would never reach it. The shim forwards ``SIGINT``,
+``SIGTERM``, ``SIGHUP``, ``SIGQUIT`` and ``SIGWINCH``.
+
+A command killed by signal N exits with status ``128 + N``. Neither the shim
+nor the supervisor can re-raise the signal on itself:
+
+.. code-block:: sh
+
+   $ ./build/caged --ro /usr --private-proc -- sleep 30 &
+   $ kill -TERM %1; wait %1; echo $?
+   143
+
+This is what valgrind, the sanitizers and ``ps`` need. They read
+``/proc/self/maps`` and walk ``/proc``:
+
+.. code-block:: sh
+
+   $ ./build/caged --ro /usr --private-proc -- \
+         sh -c 'test -s /proc/self/maps && echo readable'
+   readable
+
+.. note::
+
+   The mount is read-only. ``--rw /proc`` and ``--mount-ro /proc`` are usage
+   errors with this option, and ``--ro /proc`` is accepted because it repeats
+   the grant the option already makes. Without ``--private-proc`` a grant on
+   ``/proc`` is refused: it would name the host's directory.
+
+.. note::
+
+   It needs an unprivileged user namespace, like ``--private-tmp``, and it
+   fails closed when the namespace cannot be built. Details are in
+   `Private /tmp`_.
+
+.. note::
+
+   There is no controlling terminal inside the pid namespace, so job control
+   is gone: ``Ctrl-Z`` and ``set -m`` do not work. ``vim``, ``less`` and
+   ``ssh -t`` keep working, because they read and write the descriptor.
 
 Network
 ~~~~~~~
@@ -554,6 +631,12 @@ command's own status separates a broken invocation, a broken sandbox and a
 command that exited with the same number. ``125`` is the convention for "the
 wrapper failed" used by ``sh``, ``sudo`` and ``docker run``.
 
+.. note::
+
+   With ``--private-proc`` caged is not replaced by the command. A command
+   killed by signal N reaches you as ``128 + N``, because no process of the
+   chain can re-raise a signal on itself.
+
 The status is a hint, not a proof. The command shares it, because caged
 ``execvp``\s into it, so a command that exits with ``2`` or ``125`` looks
 exactly like a caged failure. If you need certainty, pass ``--report-fd`` and
@@ -608,6 +691,14 @@ their segments:
 
    ./build/caged --ro /usr --ro /bin --ro /usr/lib \
          --private-shm --rw /dev/shm -- sh
+
+Run a test binary under valgrind, which reads ``/proc/self/maps`` and needs a
+``/proc`` that shows the command's own pid:
+
+.. code-block:: sh
+
+   ./build/caged --ro /usr --ro "$PWD" --rw "$PWD/build" \
+         --private-proc -- valgrind ./build/test_abi
 
 Fetch a page over HTTPS. The network is denied unless both the socket family
 and the port are allowed:

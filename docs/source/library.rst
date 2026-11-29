@@ -2,8 +2,9 @@ Using caged as a library
 ========================
 
 caged is split along a library / command-line boundary. The sandbox is the
-five files ``caged.c``, ``landlock.c``, ``seccomp.c``, ``namespaces.c`` and
-``env.c``, and ``caged.h`` is its public interface. ``cli.c`` / ``cli.h`` and
+seven files ``caged.c``, ``landlock.c``, ``seccomp.c``, ``namespaces.c``,
+``env.c``, ``forward.c`` and ``pid1.c``, and ``caged.h`` is its public
+interface. ``cli.c`` / ``cli.h``, ``supervisor.c`` and
 ``main.c`` make the executable. A program can link the library and wrap
 **its own process** in the sandbox at launch, which is the original reason for
 the split. See :doc:`internals/architecture` for how the pieces fit and
@@ -16,9 +17,10 @@ Building
 
    make lib
 
-This produces the static archive ``build/libcaged.a``, built from the five
+This produces the static archive ``build/libcaged.a``, built from the seven
 sandbox objects (``caged.o``, ``landlock.o``, ``seccomp.o``, ``namespaces.o``,
-``env.o``): the sandbox alone, with no argument parser and no ``main``. A
+``env.o``, ``forward.o``, ``pid1.o``): the sandbox alone, with no argument
+parser and no ``main``. A
 consumer adds ``caged.h`` to its include path and links the archive plus
 libseccomp:
 
@@ -160,6 +162,11 @@ Every field mirrors a command-line option; see :doc:`usage` for the semantics.
      - Mounts a 1 GiB tmpfs over ``/dev/shm`` in the same mount namespace
        ``private_tmp`` uses (a single ``unshare(CLONE_NEWNS)`` for both). Pair
        it with a ``/dev/shm`` entry in ``rw_dir``.
+   * - ``private_proc``
+     - ``--private-proc``
+     - Builds a pid namespace and mounts a private ``/proc`` over it, read
+       only, adding the read rule for it. It grants, unlike the two above.
+       Needs the two-stage entry point; ``caged_setup`` refuses it.
    * - ``max_procs``
      - ``--max-procs``
      - ``RLIMIT_NPROC``; ``0`` leaves the limit alone.
@@ -174,10 +181,12 @@ Every field mirrors a command-line option; see :doc:`usage` for the semantics.
      - ``--env``
      - ``NAME=VALUE`` entries, applied last, compared by name.
 
-The three namespace fields (``loopback_only``, ``private_tmp`` and
-``private_shm``) share the same requirements: they need a single-threaded
-caller and a usable ``/proc`` during the setup, and they fail closed. None of
-them grants anything by itself.
+The namespace fields (``loopback_only``, ``private_tmp``, ``private_shm`` and
+``private_proc``) share the same requirements: they need a single-threaded
+caller and a usable ``/proc`` during the setup, and they fail closed.
+``private_proc`` is the exception on the second point: it needs the two-stage
+entry point below, and ``caged_setup`` refuses it with
+``CAGED_ERR_PRIVATE_PROC``.
 
 The ``cap_*`` fields, ``cmd`` and ``help`` belong to the parser (``cli.c``) and
 are ignored by ``caged_setup``.
@@ -187,6 +196,47 @@ are ignored by ``caged_setup``.
    ``caged_opts_free`` frees the arrays the **parser** allocated (``r_dir``,
    ``rw_dir``, ``connect_ports``, ``bind_ports``, ``env``). An embedder that
    fills the struct with its own static or stack arrays must not call it.
+
+A private ``/proc``: the two-stage entry point
+----------------------------------------------
+
+Only the PID 1 of a pid namespace can mount a procfs, and ``unshare`` moves
+only the children created after it. The embedder therefore forks between two
+calls, and the child is the PID 1:
+
+.. code-block:: c
+
+   struct caged_opts opts = {0};
+   const char *ro[] = {"/usr"};
+   char *cmd[] = {"sh", NULL};
+   opts.r_dir = ro;
+   opts.n_r = 1;
+   opts.private_proc = 1;
+
+   enum caged_return r = caged_setup_pid1(&opts);
+   if (r != CAGED_OK) {
+     /* the sandbox could not be built: nothing was changed that matters */
+   }
+   int status = 0;
+   r = caged_supervise(&opts, cmd, &status);
+   if (r != CAGED_OK) {
+     /* the supervisor failed, and status is CAGED_EXIT_SETUP_FAILED */
+   }
+   return status;
+
+``caged_setup_pid1`` runs in the process that forks. It builds what
+``caged_setup`` builds, keeps the capabilities the mount needs, and unshares
+the pid namespace. ``caged_supervise`` forks, supervises the PID 1, forwards
+``SIGINT``, ``SIGTERM``, ``SIGHUP``, ``SIGQUIT`` and ``SIGWINCH`` to it and
+returns the command's status in ``*status``.
+
+Inside the PID 1, caged mounts the procfs, drops every capability, and calls
+``caged_run_as_pid1``, which installs the policy, forks the command and forwards
+the signals to it. The function does not return on success.
+
+A command killed by signal N surfaces as ``128 + N``, because a PID 1 cannot
+re-raise a signal on itself. This is the one place where the status is not the
+command's own death.
 
 The environment
 ---------------

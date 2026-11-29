@@ -1,6 +1,51 @@
 Changelog
 =========
 
+v0.9.0
+------
+
+Ninth release. One new option gives the command a ``/proc`` of its own, and the
+setup gained a two-stage form to make that possible.
+
+``--private-proc``
+~~~~~~~~~~~~~~~~~~
+
+New option: caged unshares a pid namespace, forks a shim that becomes its PID 1,
+and the shim forks the command as PID 2. The PID 1 mounts a new procfs over
+``/proc`` (read-only, ``nosuid``, ``nodev``, ``noexec``) and the filesystem
+policy grants read access on it, so the mount and the grant arrive together.
+The host's ``/proc`` stops being reachable from inside.
+
+Only the PID 1 of a pid namespace can mount a procfs, and ``unshare`` moves only
+the children created after it. The fork is therefore unavoidable, and it happens
+in the front end: the library still does not fork.
+
+The option grants read access by itself, unlike ``--private-tmp`` and
+``--private-shm``. The mount replaces the directory a grant names, so a grant on
+``/proc`` without the option would name the host's directory, where every
+process of the same uid has ``environ`` readable. The parser refuses ``--ro
+/proc`` and ``--rw /proc`` without ``--private-proc``, and refuses ``--rw
+/proc`` and ``--mount-ro /proc`` with it, since the mount is already read-only.
+
+Two consequences of the extra process level:
+
+- A command killed by signal N exits with ``128 + N``. A PID 1 is
+  ``SIGNAL_UNKILLABLE``, so neither it nor the supervisor can re-raise the
+  signal. Before this release caged replaced itself with the command, and the
+  caller saw the signal death itself.
+- There is no controlling terminal, so job control (``Ctrl-Z``, ``set -m``) is
+  gone. ``vim``, ``less`` and ``ssh -t`` keep working: they read and write the
+  descriptor, and never take the terminal.
+
+The shim forwards ``SIGINT``, ``SIGTERM``, ``SIGHUP``, ``SIGQUIT`` and
+``SIGWINCH``. ``SIGWINCH`` is not optional: without a controlling terminal the
+kernel does not deliver it to the command, so a terminal resize would never
+arrive.
+
+The library gained ``caged_setup_pid1`` and ``caged_supervise`` for an embedder
+that wants the option. ``caged_setup`` keeps refusing ``private_proc``, because
+it cannot turn the calling process into a PID 1.
+
 v0.8.0
 ------
 
