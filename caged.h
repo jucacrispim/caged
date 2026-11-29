@@ -20,11 +20,9 @@
 /*
   Public interface of caged.
 
-  `caged_setup` is the entry point for embedding caged in another program:
-  call it with the options the sandbox should have and it locks the calling
-  process (and its future children) in place. The command-line front end
-  (main.c) additionally uses the parsing and environment helpers declared at
-  the bottom of this header.
+  caged_setup is the entry point for embedding caged in another program: it
+  locks the calling process and its future children in place. The command-line
+  front end also uses the parsing and environment helpers declared below.
 */
 
 #ifndef CAGED_H
@@ -34,11 +32,10 @@
 #include <stdio.h>
 
 /*
-  These LANDLOCK_* definitions are here because they are not defined in my
-  current system. They live in the public header because both the library and
-  the command-line front end need them: the library to compute the handled
-  masks, the front end to fill struct caged_opts.
- */
+  LANDLOCK_* definitions missing from the system headers. Both the library,
+  which computes the handled masks, and the front end, which fills struct
+  caged_opts, need them.
+*/
 #ifndef LANDLOCK_ACCESS_FS_RESOLVE_UNIX
 #define LANDLOCK_ACCESS_FS_RESOLVE_UNIX (1ULL << 16)
 #endif
@@ -91,8 +88,7 @@ enum caged_return {
 
 /*
   One --forward-port entry: a TCP port of the host, reachable inside the
-  sandbox as 127.0.0.1:sandbox_port. The two numbers do not have to match, and
-  the help text is the only place that records the mapping.
+  sandbox as 127.0.0.1:sandbox_port.
 */
 struct caged_forward_port {
   unsigned short host_port;
@@ -130,67 +126,41 @@ struct caged_opts {
   int allow_sysv_ipc;
   /*
     Give the command a network namespace of its own, holding nothing but a
-    working loopback interface: no route, no external address, no way to
-    reach the host's (or another sandbox's) localhost. It is orthogonal to
-    allow_network_sockets: without the address family released the command
-    cannot even create the socket, and releasing the family without this
-    option still means "the whole network".
+    working loopback: no route, no external address, no way to reach the
+    host's localhost. It is orthogonal to allow_network_sockets.
   */
   int loopback_only;
   /*
     Give the command a /tmp of its own: a fresh tmpfs, or the directory in
     private_tmp_src bind-mounted over it. Either way the host's /tmp is not
     reachable from inside and the sandbox's is not reachable from outside.
-
-    It does not grant anything: without --rw /tmp the command still cannot
-    use it. What the option changes is which directory that grant resolves
-    against, so --rw /tmp names the private /tmp instead of the shared,
-    world-writable one.
   */
   int private_tmp;
-  /*
-    The directory to bind over /tmp. NULL means "a fresh tmpfs". It points
-    into the caller's argv (the front end does not copy it), so caged_opts_free
-    does not free it.
-  */
+  /* The directory to bind over /tmp. NULL means a fresh tmpfs. It points into
+     the caller's argv, so caged_opts_free does not free it. */
   const char *private_tmp_src;
   /*
-    Give the command a /dev/shm of its own: a fresh tmpfs mounted over it in
-    the same mount namespace private_tmp uses. The shared-memory segment of
-    the host (and of every other sandbox) stops being reachable from inside,
-    which is what --rw /dev/shm would otherwise expose.
-
-    There is no bind form: a /dev/shm shared with the host is the file
-    exchange --private-tmp PATH exists for, and sharing it defeats the point
-    of the option.
-
-    Like private_tmp it grants nothing: without --rw /dev/shm the command
-    still cannot use the directory. What changes is which directory that
-    grant resolves against.
+    Give the command a /dev/shm of its own: a fresh tmpfs in the same mount
+    namespace private_tmp uses. There is no bind form, since a /dev/shm shared
+    with the host is what --private-tmp PATH exists for.
   */
   int private_shm;
   const char **mount_ro;
   int n_mount_ro;
   int cap_mount_ro;
   /*
-    Host TCP ports the command reaches on its own loopback. Each entry becomes
-    a listener inside the network namespace of loopback_only, and the proxy
-    relays it to the host.
-
-    The entry grants nothing on its own: the sandbox port still needs
-    --allow-connect-port (or --allow-connect-tcp), and the family still needs
-    allow_network_sockets. It also needs loopback_only: without a namespace of
-    its own the listener would land on the host's loopback, where it either
-    collides with the real service or shadows it.
+    Host TCP ports the command reaches on its own loopback. Each entry is a
+    listener inside the network namespace of loopback_only, relayed by the
+    proxy. The entry needs loopback_only, allow_network_sockets and the
+    sandbox port in the connect list.
   */
   struct caged_forward_port *forward_ports;
   int n_forward;
   int cap_forward;
   /*
-    The descriptor the listeners travel over to the proxy process, which the
-    front end forks before the namespaces exist. 0 means "no proxy": an
-    embedder that keeps everything in one process leaves it at 0 and nothing is
-    exposed. Otherwise it has to be >= 3, like report_fd.
+    Descriptor the listeners travel over to the proxy, which the front end
+    forks before the namespaces exist. 0 means "no proxy". Otherwise it has to
+    be >= 3, like report_fd.
   */
   int forward_ctl_fd;
   long max_procs;
@@ -234,19 +204,18 @@ extern int caged_warnings_disabled;
 const char *caged_strreturn(enum caged_return r);
 
 /*
-  Creates the sandbox. If the return is not CAGED_OK the process must be
-  terminated with an error; use caged_strreturn for a sane message.
+  Creates the sandbox. A return other than CAGED_OK means the process must be
+  terminated: caged_strreturn has the message.
 
-  On success the sandbox is enforced (Landlock, seccomp, resource limits and
-  the inherited descriptors are closed) and the process environment is
-  replaced with the allowed one: the inherited variables kept by the opts
-  (the base set, or everything with keep_env) plus the env entries. Anything
-  else is unset from the calling process.
+  On success the sandbox is enforced (Landlock, seccomp, resource limits, the
+  inherited descriptors closed) and the process environment is replaced with
+  the allowed one: the inherited variables kept by the opts (the base set, or
+  everything with keep_env) plus the env entries.
 
   When `env` is not NULL, *env receives the new environment as a
-  NULL-terminated array; pass it to execvpe (execvp and friends use the
-  already-filtered environ). The caller owns the array and frees it with
-  free(). Whatever happens before the end of the setup, *env is set to NULL.
+  NULL-terminated array. Pass it to execvpe, since execvp and friends use the
+  already-filtered environ. The caller frees it with free(). *env is set to
+  NULL on every failure path.
 */
 enum caged_return caged_setup(const struct caged_opts *opts, char ***env);
 
@@ -260,10 +229,9 @@ void caged_opts_free(struct caged_opts *opts);
   creates one listener per entry inside that network namespace and sends each
   one over ctl_fd to the proxy.
 
-  caged_forward_child runs in the proxy, which the caller forks before the
-  namespaces are built: it receives those listeners and relays them to the
-  host. It does not return while the sandbox runs, so a caller that keeps
-  everything in one process leaves forward_ctl_fd at 0 instead.
+  caged_forward_child runs in the proxy, forked by the caller before the
+  namespaces are built: it receives the listeners and relays them to the host.
+  A caller that keeps everything in one process leaves forward_ctl_fd at 0.
 */
 enum caged_return caged_forward_expose(int ctl_fd,
                                        const struct caged_forward_port *ports,
@@ -279,13 +247,9 @@ int caged_forward_child(int ctl_fd, const struct caged_forward_port *ports,
 /*
   Parses argv into opts.
 
-  `cmd`, when it is not NULL, receives the command to run: a pointer to the
-  NULL-terminated argv tail after "--". It stays NULL when the parse stops
-  before a command (--help, or a usage error). It points into argv, so
-  nothing is allocated and nothing has to be freed.
-
-  The command lives outside struct caged_opts: caged_setup never looks at it,
-  only the front end that execs it does.
+  `cmd`, when not NULL, receives the command: a pointer to the NULL-terminated
+  argv tail after "--". It stays NULL when the parse stops before a command
+  (--help, or a usage error). Nothing is allocated, so nothing has to be freed.
 
   Returns 0 on success, -1 on a usage error.
 */

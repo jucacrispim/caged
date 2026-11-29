@@ -41,9 +41,6 @@ int seccomp_detail;
 int seccomp_failed_family = -1;
 const char *seccomp_failed_syscall;
 
-/*
-  System V IPC syscalls are blocked. They will return ENOSYS
-*/
 const char *caged_sysv_ipc_syscalls[] = {
     "msgget",     "msgsnd", "msgrcv", "msgctl", "semget", "semop",
     "semtimedop", "semctl", "shmget", "shmat",  "shmdt",  "shmctl",
@@ -52,9 +49,6 @@ const char *caged_sysv_ipc_syscalls[] = {
 const size_t caged_sysv_ipc_syscalls_n =
     sizeof caged_sysv_ipc_syscalls / sizeof caged_sysv_ipc_syscalls[0];
 
-/*
-  Namespace flags for clone().
-*/
 const unsigned long long caged_clone_ns_flags[] = {
     CLONE_NEWNS,   CLONE_NEWCGROUP, CLONE_NEWUTS, CLONE_NEWIPC,
     CLONE_NEWUSER, CLONE_NEWPID,    CLONE_NEWNET, CLONE_NEWTIME,
@@ -65,7 +59,7 @@ const size_t caged_clone_ns_flags_n =
 
 /*
   Syscalls that escape the sandbox, act on other processes or attack the
-  kernel are blocked. They will return ENOSYS.
+  kernel are blocked with ENOSYS.
 */
 const char *caged_deny_syscalls[] = {
     /* inspect or write the memory of another process */
@@ -151,8 +145,9 @@ int caged_deny_socket_families(scmp_filter_ctx ctx) {
   return 0;
 }
 
-/* Blocks the use of AF_INET and AF_INET6 SOCK_RAW as this could be used to
-   manually craft packets that could bypass the landlock rules.
+/*
+  Blocks raw sockets, which craft the packet by hand and reach the wire
+  without a connect() for the Landlock net rules to see.
 */
 int caged_deny_inet_raw(scmp_filter_ctx ctx) {
   int r;
@@ -176,9 +171,7 @@ int caged_deny_inet_raw(scmp_filter_ctx ctx) {
   return 0;
 }
 
-/* Blocks the use of AF_NETLINK NETLINK_USERSOCK as this protocol is
-   used to IPC.
-*/
+/* Blocks AF_NETLINK NETLINK_USERSOCK, which is an IPC channel. */
 int caged_deny_netlink_usersock(scmp_filter_ctx ctx) {
   int r;
 
@@ -192,7 +185,6 @@ int caged_deny_netlink_usersock(scmp_filter_ctx ctx) {
   return 0;
 }
 
-/* Blocks the use of AF_UNIX. Used for IPC */
 int caged_deny_unix_sockets(scmp_filter_ctx ctx) {
   int r;
 
@@ -205,7 +197,6 @@ int caged_deny_unix_sockets(scmp_filter_ctx ctx) {
   return 0;
 }
 
-/* Blocks the use of AF_INET, AF_INET6 and AF_NETLINK */
 int caged_deny_network_sockets(scmp_filter_ctx ctx) {
   int r;
 
@@ -231,7 +222,8 @@ int caged_deny_network_sockets(scmp_filter_ctx ctx) {
 }
 
 /*
-  Blocks a clone() with new namespace.
+  Blocks clone() calls carrying a CLONE_NEW* flag. clone3 is in the deny
+  table whole: its flags live behind a pointer the filter cannot read.
 */
 int caged_deny_clone_namespaces(scmp_filter_ctx ctx) {
   for (size_t k = 0; k < caged_clone_ns_flags_n; k++) {
@@ -269,21 +261,16 @@ int caged_deny_syscall_list(scmp_filter_ctx ctx, const char *const *names,
   return 0;
 }
 
-/* Blocks the system V ipc calls */
 int caged_deny_sysv_ipc(scmp_filter_ctx ctx) {
   return caged_deny_syscall_list(ctx, caged_sysv_ipc_syscalls,
                                  caged_sysv_ipc_syscalls_n);
 }
 
-/* Blocks the syscalls that escape the sandbox or attack the kernel */
 int caged_deny_dangerous_syscalls(scmp_filter_ctx ctx) {
   return caged_deny_syscall_list(ctx, caged_deny_syscalls,
                                  caged_deny_syscalls_n);
 }
 
-/*
-  Builds and loads the seccomp filter.
-*/
 enum caged_return caged_apply_seccomp(int allow_unix_sockets,
                                       int allow_network_sockets,
                                       int allow_sysv_ipc, int tsync) {

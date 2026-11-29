@@ -13,33 +13,26 @@
 
 #include "caged.h"
 
-/* The contract of both is documented in caged.h, where they are declared. */
+/* The contract is documented in caged.h, where parse_cmd_line is declared. */
 int parse_cmd_line(int argc, char *argv[], struct caged_opts *opts,
                    char ***cmd);
 
-/* Prints the command usage to the given stream. */
 void print_help(FILE *out);
 
 /*
-  Writes one diagnostic line (no trailing newline needed) to stderr and, when
-  fd is a report descriptor (>= 3, see --report-fd), to that descriptor too.
+  Writes one diagnostic line to stderr and, when fd is a report descriptor
+  (>= 3, see --report-fd), to that descriptor too.
 
-  The descriptor is what makes caged's own failures unambiguous: the exit
-  status space is shared with the command, so no status can be reserved. A
-  caller that passed --report-fd and got nothing back knows the failure, if
-  any, was the command's.
+  The exit status space is shared with the command, so no status can be
+  reserved. A caller that passed --report-fd and got nothing back knows the
+  failure, if any, was the command's.
 */
 void report_line(int fd, const char *line);
 
 /*
-  Warns on stderr about every Landlock feature the running kernel cannot
-  support because its ABI is older than the one that introduced it. This is
-  only a warning, not an error: caged still runs with the features that are
-  available. CAGED_DISABLE_WARNINGS=1 silences it.
-
-  Called after caged_setup, which replaces environ with the allowed set: to
-  keep the switch usable, the value is read before the environment is
-  replaced (see caged.h) and the ABI comes from abi_found.
+  Warns on stderr about every Landlock feature the running ABI cannot support.
+  It is a warning, not an error. CAGED_DISABLE_WARNINGS=1 silences it, read by
+  caged_setup before it replaces environ, and the ABI comes from abi_found.
 */
 void warn_unsupported_features(long abi);
 

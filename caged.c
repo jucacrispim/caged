@@ -72,15 +72,11 @@ void caged_opts_free(struct caged_opts *opts) {
   opts->cap_env = 0;
 }
 
-/* Sets soft and the hard limits. */
 int caged_set_limit(int resource, rlim_t value) {
   struct rlimit rl = {.rlim_cur = value, .rlim_max = value};
   return setrlimit(resource, &rl);
 }
 
-/*
-  Applies the resource limits. Core is always 0.
-*/
 int caged_apply_rlimits(long max_procs) {
   if (caged_set_limit(RLIMIT_CORE, 0) < 0) {
     return -1;
@@ -180,22 +176,15 @@ const char *caged_strreturn(enum caged_return r) {
   return "unknown error";
 }
 
-/*
-  Creates the sandbox. If return != CAGED_OK the process must be terminated
-  with an error.
-
-  Use caged_strreturn for a sane message.
-*/
 enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
   if (env != NULL) {
     *env = NULL;
   }
   /*
-    The report descriptor is claimed first: it has to be usable when the
-    setup fails, and FD_CLOEXEC has to be in place before the sweep below
-    keeps it open, so the command it execs never inherits it. A bad
-    descriptor is an error like any other: silently writing nothing would let
-    the caller mistake a broken sandbox for the command's own exit status.
+    The report descriptor is claimed first: it has to work when the setup
+    fails, and FD_CLOEXEC has to be set before the sweep below keeps it open.
+    A bad descriptor is an error, not a silent no-op, so a broken sandbox
+    cannot be mistaken for the command's own exit status.
   */
   if (opts->report_fd >= 3 && fcntl(opts->report_fd, F_SETFD, FD_CLOEXEC) < 0) {
     return CAGED_ERR_REPORT_FD;
@@ -204,10 +193,9 @@ enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
     return CAGED_ERR_RLIMIT;
   }
   /*
-    The namespaces must come before landlock and seccomp: they need the
-    unshare, the mount and the /proc writes those layers deny, and the
-    filesystem policy has to be built against the /tmp and /dev/shm the
-    command will actually see.
+    Namespaces come before landlock and seccomp: they need the unshare, the
+    mount and the /proc writes those layers deny, and the fs policy is built
+    against the /tmp and /dev/shm the command will actually see.
   */
   if (opts->loopback_only || opts->private_tmp || opts->private_shm ||
       opts->n_mount_ro > 0) {
@@ -219,9 +207,9 @@ enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
     }
   }
   /*
-    The forwarded ports come right after the namespaces, which is where their
-    listeners are born, and before Landlock and seccomp, which deny the AF_INET
-    socket and the channel write once they are in place.
+    The forwarded ports come right after the namespaces, where their listeners
+    are born, and before Landlock and seccomp, which deny the AF_INET socket
+    the listener needs.
   */
   if (opts->n_forward > 0) {
     /*
@@ -299,10 +287,9 @@ enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
   if (caged_close_inherited_fds(opts->report_fd) < 0) {
     return CAGED_ERR_CLOSE_FDS;
   }
-  /* The environment is the last step so the allowed entries are computed
-     from the inherited environ, which caged_replace_environ() then drops.
-     The warning switch is read first because it is not part of the base
-     set. */
+  /* The environment is the last step so the allowed entries are computed from
+     the inherited environ, which caged_replace_environ() drops. The warning
+     switch is read first because it is not part of the base set. */
   const char *disable = getenv("CAGED_DISABLE_WARNINGS");
   caged_warnings_disabled = disable != NULL && strcmp(disable, "1") == 0;
   char **new_env = caged_build_env(opts);

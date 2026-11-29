@@ -19,7 +19,7 @@
 
 /*
   Command-line front end: argument parsing, usage text and ABI warnings.
-  None of this is part of the sandbox; caged.c holds the library, the
+  None of this is part of the sandbox. caged.c holds the library, the
   environment included.
 */
 
@@ -34,9 +34,8 @@
 #include "cli.h"
 #include "cli_internal.h"
 
-/* These feature stuff are used by the warning messages about
-   landlock features not supported by the hosts ABI
-*/
+/* Landlock features named in the ABI warnings, each with the ABI that
+   introduced it. */
 struct feature {
   long min_abi;
   const char *name;
@@ -52,10 +51,9 @@ static const struct feature FEATURES[] = {
 };
 
 /*
-  Descriptor the diagnostics of the parse in progress go to (--report-fd).
-  It is found by prescan_report_fd() before the options are walked, so a usage
-  error is reported through it even when the mistake comes first in the command
-  line. 0 means "off".
+  Descriptor the parse diagnostics go to (--report-fd). It is found by
+  prescan_report_fd() before the options are walked, so a usage error is
+  reported through it even when the mistake comes first. 0 means "off".
 */
 static int report_fd;
 
@@ -64,10 +62,6 @@ static int fatal(const char *msg) {
   return -1;
 }
 
-/*
-  Writes one diagnostic line to stderr and, when fd is a report descriptor
-  (>= 3), to that descriptor too.
-*/
 void report_line(int fd, const char *line) {
   fprintf(stderr, "%s\n", line);
   if (fd >= 3) {
@@ -75,7 +69,6 @@ void report_line(int fd, const char *line) {
   }
 }
 
-/* Prints the command usage to the given stream. */
 void print_help(FILE *out) {
   fprintf(
       out,
@@ -136,12 +129,6 @@ void print_help(FILE *out) {
       "warnings\n");
 }
 
-/*
-  Warns on stderr about every feature the running kernel cannot support
-  because its Landlock ABI is older than the one that introduced it. This is
-  only a warning, not an error: caged still runs with the features that are
-  available.
-*/
 void warn_unsupported_features(long abi) {
   if (caged_warnings_disabled) {
     return;
@@ -163,10 +150,6 @@ void warn_unsupported_features(long abi) {
   }
 }
 
-/*
-  Appends `path` to a dynamic list, growing the backing array (doubling its
-  capacity) when it is full. Returns 0 on success, -1 on allocation failure.
-*/
 int caged_push_path(const char ***list, int *n, int *cap, const char *path) {
   if (*n == *cap) {
     int new_cap = *cap ? *cap * 2 : 4;
@@ -182,10 +165,6 @@ int caged_push_path(const char ***list, int *n, int *cap, const char *path) {
   return 0;
 }
 
-/*
-  Parses a decimal port number into `out`. Returns 0 on success, -1 when the
-  string is not a valid port in the 0..65535 range.
-*/
 int caged_parse_port(const char *s, unsigned short *out) {
   char *end;
   errno = 0;
@@ -197,10 +176,6 @@ int caged_parse_port(const char *s, unsigned short *out) {
   return 0;
 }
 
-/*
-  Parses a positive decimal into `out`. Returns 0 on success, -1 when the
-  string is not a positive integer.
-*/
 int caged_parse_positive(const char *s, long *out) {
   char *end;
   errno = 0;
@@ -214,10 +189,8 @@ int caged_parse_positive(const char *s, long *out) {
 
 /*
   Finds the --report-fd value before the options are parsed, so a usage error
-  is reported through the descriptor even when the offending argument comes
-  first (`--bogus --report-fd 3`). The last valid occurrence wins, matching the
-  parser. Only the options are scanned: anything after "--" is the command's.
-  Returns 0 (off) when there is no usable value.
+  is reported even when the offending argument comes first. Only the options
+  are scanned, the last valid one wins, and 0 means off.
 */
 static int prescan_report_fd(int argc, char *argv[]) {
   int fd = 0;
@@ -240,10 +213,6 @@ static int prescan_report_fd(int argc, char *argv[]) {
   return fd;
 }
 
-/*
-  Appends `port` to a dynamic list, growing the backing array (doubling its
-  capacity) when it is full. Returns 0 on success, -1 on allocation failure.
-*/
 int caged_push_port(unsigned short **list, int *n, int *cap,
                      unsigned short port) {
   if (*n == *cap) {
@@ -259,11 +228,6 @@ int caged_push_port(unsigned short **list, int *n, int *cap,
   return 0;
 }
 
-/*
-  Appends `entry` to a dynamic list of environment strings, growing the
-  backing array (doubling its capacity) when it is full. Returns 0 on
-  success, -1 on allocation failure.
-*/
 int caged_push_env(char ***list, int *n, int *cap, const char *entry) {
   if (*n == *cap) {
     int new_cap = *cap ? *cap * 2 : 4;
@@ -278,11 +242,6 @@ int caged_push_env(char ***list, int *n, int *cap, const char *entry) {
   return 0;
 }
 
-/*
-  Appends one --forward-port entry, growing the backing array (doubling its
-  capacity) when it is full. Returns 0 on success, -1 on allocation failure or
-  when the list already holds CAGED_FORWARD_MAX_PORTS entries.
-*/
 int caged_push_forward(struct caged_forward_port **list, int *n, int *cap,
                        struct caged_forward_port entry) {
   if (*n == CAGED_FORWARD_MAX_PORTS) {
@@ -303,12 +262,10 @@ int caged_push_forward(struct caged_forward_port **list, int *n, int *cap,
 }
 
 /*
-  Parses HOST_PORT[:SANDBOX_PORT] and appends the entry. The sandbox port
-  defaults to the host port.
+  Parses HOST_PORT[:SANDBOX_PORT] and appends the entry.
 
   Two entries cannot share the sandbox port: the second bind would fail with
-  EADDRINUSE and the message would not say which entry it was, so it is caught
-  here.
+  EADDRINUSE and the message would not say which entry it was.
 */
 static int parse_forward_port(const char *s, struct caged_opts *opts) {
   const char *colon = strchr(s, ':');
@@ -360,14 +317,10 @@ static int connect_port_allowed(const struct caged_opts *opts,
 }
 
 /*
-  Checks the --forward-port entries against the rest of the options, once the
-  whole list is read: --allow-connect-port may come before or after
-  --forward-port.
-
-  Without --loopback-only the listener lands on the host's loopback, where it
-  either collides with the real service or shadows it. Without
-  --allow-network-sockets the sandbox cannot create the AF_INET socket, and
-  without the Landlock grant the connect from inside the sandbox is denied.
+  Checks --forward-port against the rest of the options once the whole list is
+  read, since the options come in any order: the listener needs a namespace,
+  the command needs the socket family, and the connect needs the Landlock
+  grant.
 */
 static int validate_forward(const struct caged_opts *opts) {
   if (opts->n_forward == 0) {
@@ -456,7 +409,7 @@ int parse_cmd_line(int argc, char *argv[], struct caged_opts *opts,
         The bind source is optional: the next argument is only taken when it
         is not an option or the "--" separator, so "--private-tmp -- cmd"
         means a fresh tmpfs. A source whose path starts with "-" is not
-        expressible here; use `./-weird-name`.
+        expressible here. Use `./-weird-name`.
       */
       if (i < argc && argv[i][0] != '-') {
         opts->private_tmp_src = argv[i];

@@ -55,10 +55,7 @@ int caged_write_file(const char *path, const char *text) {
     return -1;
   }
   if ((size_t)written != len) {
-    /*
-      If written bytes is different than the text len it is a error
-      because a trucated write could match a wrong user.
-     */
+    /* A short write would leave a partial id map behind. */
     errno = EIO;
     return -1;
   }
@@ -76,9 +73,8 @@ int caged_write_id_map(const char *path, unsigned int id) {
 }
 
 /*
-  Brings loopback up in the current network namespace.
-  When a new namespace is created, a loopback interface is
-  created but it's down.
+  Brings loopback up: a new network namespace gets a loopback interface, but
+  it comes up down.
 */
 int caged_loopback_up(void) {
   struct ifreq ifr = {0};
@@ -155,11 +151,10 @@ enum caged_return caged_setup_userns(void) {
 }
 
 /*
-  Creates the mount namespace the private directories of the sandbox live in.
-
-  "/" is made recursively private before anything is mounted: CLONE_NEWNS
-  copies the mount list but not the propagation, so a mount here would
-  otherwise reach the host's peer groups.
+  Creates the mount namespace the private directories live in. "/" is made
+  recursively private before anything is mounted: CLONE_NEWNS copies the mount
+  list but not the propagation, so a mount here would reach the host's peer
+  groups.
 */
 enum caged_return caged_setup_mountns(void) {
   if (unshare(CLONE_NEWNS) < 0) {
@@ -171,18 +166,15 @@ enum caged_return caged_setup_mountns(void) {
   return CAGED_OK;
 }
 
-/* Mounts a fresh, capped, nosuid/nodev tmpfs over `target`. */
 int caged_mount_tmpfs(const char *target) {
   return mount("tmpfs", target, "tmpfs", MS_NOSUID | MS_NODEV,
                CAGED_PRIVATE_TMPFS_OPTS);
 }
 
 /*
-  Gives the process a /tmp of its own.
-
-  `src` NULL means a fresh tmpfs; otherwise `src` is bind-mounted over /tmp,
-  which is what a caller that still has to exchange files with the sandbox
-  needs.
+  Gives the process a /tmp of its own. `src` NULL means a fresh tmpfs.
+  Otherwise `src` is bind-mounted over /tmp, which is what a caller that still
+  has to exchange files with the sandbox needs.
 */
 enum caged_return caged_setup_private_tmp(const char *src) {
   if (src == NULL) {
@@ -229,11 +221,10 @@ enum caged_return caged_setup_netns(void) {
 
 static enum caged_return caged_setup_mount_ro(const char *path) {
   struct mount_attr attr = {.attr_set = MOUNT_ATTR_RDONLY};
-  /* First we bind mount */
+  /* mount_setattr only acts on a mount point, so the bind comes first. */
   if (mount(path, path, NULL, MS_BIND | MS_REC, NULL) < 0) {
     return CAGED_ERR_MOUNT;
   }
-  /* then we make it read only */
   if (syscall(SYS_mount_setattr, AT_FDCWD, path, AT_RECURSIVE, &attr,
               sizeof attr) < 0) {
     return CAGED_ERR_MOUNT;
@@ -242,11 +233,8 @@ static enum caged_return caged_setup_mount_ro(const char *path) {
 }
 
 /*
-  Builds the namespaces the command will run in.
-
-  First create the user namespace and after that
-  create the mounts for /tmp and /dev/shm and the
-  net namespace for loopback
+  Builds the namespaces the command will run in: the user namespace first,
+  then the mounts and the network namespace that need it.
 */
 enum caged_return caged_setup_namespaces(int private_tmp,
                                          const char *private_tmp_src,

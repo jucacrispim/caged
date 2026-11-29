@@ -23,7 +23,7 @@
 
   It carries the system headers the declarations depend on, so every
   translation unit that includes it sees the same types. _GNU_SOURCE must be
-  defined before it; every .c here does that on its first line.
+  defined before it. Every .c here does that on its first line.
 */
 
 #ifndef CAGED_INTERNAL_H
@@ -50,7 +50,7 @@
 #include "caged.h"
 
 /*
-  The socket type lives in the low 4 bits of socket()'s type argument; the
+  The socket type lives in the low 4 bits of socket()'s type argument. The
   high bits are flags (SOCK_CLOEXEC, SOCK_NONBLOCK). The kernel does not
   export the mask to userspace.
 */
@@ -111,7 +111,7 @@
 
 /*
   The Landlock layer. The masks above are what the setup asks the kernel to
-  handle; the getters drop the bits a given ABI does not know.
+  handle. The getters drop the bits a given ABI does not know.
 */
 long caged_check_abi(void);
 long caged_create_ruleset(const struct landlock_ruleset_attr *attr);
@@ -131,11 +131,10 @@ long caged_allow_net_bind_access(int ruleset_fd, unsigned short port);
 /*
   The seccomp layer. Each deny_ helper adds its rules to the context and
   returns 0, or -1 having recorded what failed in the diagnostics globals.
-*/
-/*
-  The tables the seccomp layer installs. The number of entries is exported as
-  a variable and not computed with sizeof: an extern array declaration has an
-  incomplete type, so sizeof is only valid where the definition is.
+
+  The table sizes are exported as variables instead of computed with sizeof:
+  an extern array declaration has an incomplete type, so sizeof is only valid
+  where the definition is.
 */
 extern const char *caged_sysv_ipc_syscalls[];
 extern const size_t caged_sysv_ipc_syscalls_n;
@@ -158,7 +157,7 @@ enum caged_return caged_apply_seccomp(int allow_unix_sockets,
                                       int allow_network_sockets,
                                       int allow_sysv_ipc, int tsync);
 
-/* The namespaces the command can be given. */
+/* The environment of the command. */
 extern const char *caged_base_env[];
 
 #define CAGED_BASE_ENV_N (sizeof caged_base_env / sizeof caged_base_env[0])

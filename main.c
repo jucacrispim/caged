@@ -18,9 +18,8 @@
 */
 
 /*
-  Command-line front end. It parses argv, asks caged_setup to build the
-  sandbox and then replaces the process image with the command. The sandbox
-  itself lives in caged.c; see caged.h for the interface.
+  Command-line front end: parse argv, build the sandbox, replace the process
+  image with the command.
 */
 
 #define _GNU_SOURCE
@@ -60,13 +59,10 @@ static void die(int fd, const char *msg) {
 /*
   Forks the --forward-port proxy and records the channel descriptor in opts.
 
-  The fork has to happen before caged_setup: the listeners are born inside the
-  network namespace that caged_setup creates, and only a process that stayed in
-  the host network namespace can connect to the host afterwards.
-
-  The proxy is a child of this process until the exec below, so
-  PR_SET_PDEATHSIG covers every failure path and the death of the command, so
-  no explicit kill is needed anywhere.
+  The fork comes before caged_setup: the listeners are born inside the network
+  namespace it creates, and only a process that stayed in the host namespace
+  can reach the host afterwards. PR_SET_PDEATHSIG then covers every failure
+  path and the death of the command.
 */
 static void start_proxy(struct caged_opts *opts) {
   int ctl[2];

@@ -141,7 +141,8 @@ unsigned long long caged_get_supported_restrict_flags(long abi) {
   return flags;
 }
 
-/* Grant some kind of access for a given path */
+/* Drops the bits that only apply to directories, which the kernel refuses for
+   a file. */
 static long allow_access(int ruleset_fd, const char *path,
                          struct landlock_path_beneath_attr *pb) {
   long r;
@@ -166,21 +167,18 @@ static long allow_access(int ruleset_fd, const char *path,
   return r;
 }
 
-/* Grant read access for a given path */
 long caged_allow_read_access(int ruleset_fd, const char *path) {
   struct landlock_path_beneath_attr pb = {.allowed_access = CAGED_PERMS_READ};
 
   return allow_access(ruleset_fd, path, &pb);
 }
 
-/* Grant read and write access for a give path */
 long caged_allow_read_write_access(int ruleset_fd, const char *path, long abi) {
   struct landlock_path_beneath_attr pb = {.allowed_access =
                                               caged_get_perms_read_write(abi)};
   return allow_access(ruleset_fd, path, &pb);
 }
 
-/* Adds a net rule granting the given access for a single port. */
 long caged_add_net_rule(int ruleset_fd, unsigned long long allowed_access,
                         unsigned short port) {
   struct landlock_net_port_attr attr = {
@@ -191,12 +189,10 @@ long caged_add_net_rule(int ruleset_fd, unsigned long long allowed_access,
                  &attr, 0);
 }
 
-/* Grant the ability to connect to the given port. */
 long caged_allow_net_connect_access(int ruleset_fd, unsigned short port) {
   return caged_add_net_rule(ruleset_fd, LANDLOCK_ACCESS_NET_CONNECT_TCP, port);
 }
 
-/* Grant the ability to bind the given port. */
 long caged_allow_net_bind_access(int ruleset_fd, unsigned short port) {
   return caged_add_net_rule(ruleset_fd, LANDLOCK_ACCESS_NET_BIND_TCP, port);
 }

@@ -19,12 +19,9 @@
 
 /*
   --forward-port: a TCP port of the host published inside the network
-  namespace of the sandbox.
-
-  The listener is bound to 127.0.0.1 inside that namespace, so the command
-  reaches it as its own loopback and nothing else changes: no route, no
-  address, no other port. A proxy process, forked by the front end before the
-  namespace existed, owns the other half and connects to the host.
+  namespace of the sandbox. The listener is bound to 127.0.0.1 there, so the
+  command reaches it as its own loopback, and a proxy forked before the
+  namespace existed owns the other half and connects to the host.
 */
 
 #define _GNU_SOURCE

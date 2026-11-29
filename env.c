@@ -30,9 +30,6 @@
 
 #include "caged_internal.h"
 
-/*
-  Environment variables that will be inherited by default.
-*/
 const char *caged_base_env[] = {
     "PATH",           "HOME",           "LANG",
     "LANGUAGE",       "LC_ALL",         "LC_CTYPE",
@@ -42,11 +39,7 @@ const char *caged_base_env[] = {
     "LC_MEASUREMENT", "LC_IDENTIFICATION",
 };
 
-/*
-  Appends `entry` to a dynamic list of environment strings, growing the
-  backing array (doubling its capacity) when it is full. Returns 0 on
-  success, -1 on allocation failure.
-*/
+/* 0 on success, -1 on allocation failure. */
 int caged_push_env_entry(char ***list, int *n, int *cap, const char *entry) {
   if (*n == *cap) {
     int new_cap = *cap ? *cap * 2 : 4;
@@ -61,19 +54,16 @@ int caged_push_env_entry(char ***list, int *n, int *cap, const char *entry) {
   return 0;
 }
 
-/* Length of the NAME part of a NAME=VALUE entry. */
 size_t caged_env_name_len(const char *entry) {
   const char *eq = strchr(entry, '=');
   return eq == NULL ? strlen(entry) : (size_t)(eq - entry);
 }
 
-/* True when `entry`'s name is exactly the `name_len` bytes of `name`. */
 int caged_env_same_name(const char *entry, const char *name, size_t name_len) {
   return caged_env_name_len(entry) == name_len &&
          strncmp(entry, name, name_len) == 0;
 }
 
-/* True when `entry` is one of the variables inherited by default. */
 int caged_env_is_base(const char *entry) {
   for (size_t k = 0; k < CAGED_BASE_ENV_N; k++) {
     if (caged_env_same_name(entry, caged_base_env[k],
@@ -84,7 +74,6 @@ int caged_env_is_base(const char *entry) {
   return 0;
 }
 
-/* True when `entry` is overridden by one of the opts' env entries. */
 int caged_env_overridden(const char *entry, const struct caged_opts *opts) {
   for (int k = 0; k < opts->n_env; k++) {
     if (caged_env_same_name(entry, opts->env[k],
@@ -96,9 +85,8 @@ int caged_env_overridden(const char *entry, const struct caged_opts *opts) {
 }
 
 /*
-  Builds the environment variables. The default base, or
-  everything inherited with keep_env and the env values.
-  Returns a NULL-terminated array, or NULL on allocation failure.
+  Builds the allowed environment: the base set, or everything with keep_env,
+  plus the opts entries. NULL on allocation failure.
 */
 char **caged_build_env(const struct caged_opts *opts) {
   char **env = NULL;
@@ -129,9 +117,8 @@ char **caged_build_env(const struct caged_opts *opts) {
 }
 
 /*
-  Replaces the process environment with the given entries. Anything not in
-  `env` is dropped from environ, so every child of this process starts with
-  the allowed variables only.
+  Replaces the process environment, so every child starts with the allowed
+  variables only.
 */
 void caged_replace_environ(char **env) {
   clearenv();
