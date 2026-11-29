@@ -84,6 +84,7 @@ enum caged_return {
   CAGED_ERR_MOUNT,
   CAGED_ERR_FORWARD,
   CAGED_ERR_FORWARD_CHANNEL,
+  CAGED_ERR_PRIVATE_PROC,
 };
 
 /*
@@ -145,6 +146,16 @@ struct caged_opts {
     with the host is what --private-tmp PATH exists for.
   */
   int private_shm;
+  /*
+    Give the command a /proc of its own: a fresh procfs mounted over /proc by
+    the PID 1 of the pid namespace it also gets, and read access to it.
+
+    It grants, because the mount replaces the directory the grant resolves
+    against: --ro /proc without this option names the host's /proc, and the
+    parser refuses it. Only the two-stage entry point can honour it, so
+    caged_setup returns CAGED_ERR_PRIVATE_PROC.
+  */
+  int private_proc;
   const char **mount_ro;
   int n_mount_ro;
   int cap_mount_ro;

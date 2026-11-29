@@ -173,6 +173,8 @@ const char *caged_strreturn(enum caged_return r) {
     return "error setting up a forwarded port";
   case CAGED_ERR_FORWARD_CHANNEL:
     return "error sending a forwarded port to the proxy";
+  case CAGED_ERR_PRIVATE_PROC:
+    return "private /proc needs the two-stage setup";
   }
   return "unknown error";
 }
@@ -180,6 +182,14 @@ const char *caged_strreturn(enum caged_return r) {
 enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
   if (env != NULL) {
     *env = NULL;
+  }
+  /*
+    A private /proc needs a pid namespace, and the process that mounts it has
+    to be the PID 1 of that namespace. Refusing here keeps a caller from
+    getting a sandbox that silently runs with the host's /proc.
+  */
+  if (opts->private_proc) {
+    return CAGED_ERR_PRIVATE_PROC;
   }
   /*
     The report descriptor is claimed first: it has to work when the setup

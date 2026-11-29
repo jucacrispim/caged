@@ -1274,6 +1274,127 @@ void test_opts_free_releases_forward_ports(void) {
   assert(opts.cap_forward == 0);
 }
 
+/* --- --private-proc ----------------------------------------------------- */
+
+/* The option only records itself. */
+void test_private_proc(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--private-proc", "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.private_proc == 1);
+
+  caged_opts_free(&opts);
+}
+
+/* Off by default. */
+void test_private_proc_off_by_default(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.private_proc == 0);
+
+  caged_opts_free(&opts);
+}
+
+/* Without the private mount a grant on /proc names the host's directory. */
+void test_proc_grant_needs_private_proc(void) {
+  struct caged_opts top = {0};
+  struct caged_opts deep = {0};
+  struct caged_opts rw = {0};
+  struct caged_opts rw_deep = {0};
+  char **cmd = NULL;
+  char *top_argv[] = {"caged", "--ro", "/proc", "--", "sh", NULL};
+  char *deep_argv[] = {"caged", "--ro", "/proc/1/status", "--", "sh", NULL};
+  char *rw_argv[] = {"caged", "--rw", "/proc", "--", "sh", NULL};
+  char *rw_deep_argv[] = {"caged", "--rw", "/proc/1/status", "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(top_argv), top_argv, &top, &cmd) < 0);
+  caged_opts_free(&top);
+
+  assert(parse_cmd_line(ARGC(deep_argv), deep_argv, &deep, &cmd) < 0);
+  caged_opts_free(&deep);
+
+  assert(parse_cmd_line(ARGC(rw_argv), rw_argv, &rw, &cmd) < 0);
+  caged_opts_free(&rw);
+
+  assert(parse_cmd_line(ARGC(rw_deep_argv), rw_deep_argv, &rw_deep, &cmd) < 0);
+  caged_opts_free(&rw_deep);
+}
+
+/* A path that only starts with the same letters is not /proc. */
+void test_proc_prefix_sibling_allowed(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--ro", "/procfs", "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.n_r == 1);
+
+  caged_opts_free(&opts);
+}
+
+/* Repeating the grant the option already makes is accepted. */
+void test_private_proc_allows_ro_proc(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--private-proc", "--ro", "/proc", "--", "sh",
+                  NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.private_proc == 1);
+  assert(opts.n_r == 1);
+
+  caged_opts_free(&opts);
+}
+
+/* The private mount is read-only, so a write grant says nothing. */
+void test_private_proc_rejects_rw_proc(void) {
+  struct caged_opts top = {0};
+  struct caged_opts deep = {0};
+  char **cmd = NULL;
+  char *top_argv[] = {"caged", "--private-proc", "--rw", "/proc", "--", "sh",
+                      NULL};
+  char *deep_argv[] = {"caged", "--private-proc", "--rw", "/proc/1/status",
+                       "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(top_argv), top_argv, &top, &cmd) < 0);
+  caged_opts_free(&top);
+
+  assert(parse_cmd_line(ARGC(deep_argv), deep_argv, &deep, &cmd) < 0);
+  caged_opts_free(&deep);
+}
+
+/* Grants outside /proc pass through. */
+void test_private_proc_allows_other_grants(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged",      "--private-proc", "--rw",  "/tmp/x",
+                  "--mount-ro", "/usr",           "--",    "sh",
+                  NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.private_proc == 1);
+  assert(opts.n_rw == 1);
+  assert(opts.n_mount_ro == 1);
+
+  caged_opts_free(&opts);
+}
+
+/* And --mount-ro on /proc says nothing either. */
+void test_private_proc_rejects_mount_ro_proc(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--private-proc", "--mount-ro", "/proc", "--", "sh",
+                  NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) < 0);
+  caged_opts_free(&opts);
+}
+
 int main(void) {
   test_mount_ro();
   test_ro_only_one_value();
@@ -1366,6 +1487,14 @@ int main(void) {
   test_forward_port_duplicate_sandbox_port();
   test_forward_port_too_many();
   test_opts_free_releases_forward_ports();
+  test_private_proc();
+  test_private_proc_off_by_default();
+  test_proc_grant_needs_private_proc();
+  test_proc_prefix_sibling_allowed();
+  test_private_proc_allows_ro_proc();
+  test_private_proc_rejects_rw_proc();
+  test_private_proc_allows_other_grants();
+  test_private_proc_rejects_mount_ro_proc();
 
   printf("OK\n");
   return 0;

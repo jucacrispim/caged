@@ -114,6 +114,8 @@ void print_help(FILE *out) {
       "  --mount-ro PATH               mount PATH read-only (repeatable)\n"
       "  --private-shm                  give the command its own /dev/shm (1G\n"
       "                                 tmpfs)\n"
+      "  --private-proc                 give the command its own /proc, in a\n"
+      "                                 pid namespace, with read access\n"
       "  --max-procs N                  set RLIMIT_NPROC to N (default: no "
       "limit)\n"
       "  --require-abi N                fail unless Landlock ABI >= N\n"
@@ -341,6 +343,48 @@ static int validate_forward(const struct caged_opts *opts) {
   return 0;
 }
 
+/* True for /proc itself and for any path below it. */
+static int is_proc_path(const char *path) {
+  return strcmp(path, "/proc") == 0 || strncmp(path, "/proc/", 6) == 0;
+}
+
+/*
+  Checks the /proc grants, once the whole command line is read.
+
+  Without --private-proc a grant on /proc names the host's directory, where
+  every process of the same uid has its environment readable. With it, the
+  mount is already read-only, so --rw and --mount-ro on /proc say nothing.
+
+  --ro /proc with --private-proc is accepted: it repeats the grant the option
+  already makes.
+*/
+static int validate_private_proc(const struct caged_opts *opts) {
+  if (opts->private_proc) {
+    for (int k = 0; k < opts->n_rw; k++) {
+      if (is_proc_path(opts->rw_dir[k])) {
+        return fatal("--private-proc mounts /proc read-only, so no --rw /proc");
+      }
+    }
+    for (int k = 0; k < opts->n_mount_ro; k++) {
+      if (is_proc_path(opts->mount_ro[k])) {
+        return fatal("--private-proc already mounts /proc read-only");
+      }
+    }
+    return 0;
+  }
+  for (int k = 0; k < opts->n_r; k++) {
+    if (is_proc_path(opts->r_dir[k])) {
+      return fatal("a grant on /proc needs --private-proc");
+    }
+  }
+  for (int k = 0; k < opts->n_rw; k++) {
+    if (is_proc_path(opts->rw_dir[k])) {
+      return fatal("a grant on /proc needs --private-proc");
+    }
+  }
+  return 0;
+}
+
 int parse_cmd_line(int argc, char *argv[], struct caged_opts *opts,
                    char ***cmd) {
   if (cmd != NULL) {
@@ -436,6 +480,9 @@ int parse_cmd_line(int argc, char *argv[], struct caged_opts *opts,
     } else if (strcmp(argv[i], "--private-shm") == 0) {
       opts->private_shm = 1;
       i += 1;
+    } else if (strcmp(argv[i], "--private-proc") == 0) {
+      opts->private_proc = 1;
+      i += 1;
     } else if (strcmp(argv[i], "--max-procs") == 0) {
       if (i + 1 >= argc) {
         return fatal("--max-procs must have a value");
@@ -530,7 +577,7 @@ int parse_cmd_line(int argc, char *argv[], struct caged_opts *opts,
       if (i + 1 >= argc) {
         return fatal("missing command after --");
       }
-      if (validate_forward(opts) < 0) {
+      if (validate_forward(opts) < 0 || validate_private_proc(opts) < 0) {
         return -1;
       }
       i++;

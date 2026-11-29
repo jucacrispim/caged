@@ -1513,6 +1513,7 @@ void test_strreturn(void) {
       CAGED_ERR_MOUNT,
       CAGED_ERR_FORWARD,
       CAGED_ERR_FORWARD_CHANNEL,
+      CAGED_ERR_PRIVATE_PROC,
   };
   for (size_t i = 0; i < sizeof codes / sizeof codes[0]; i++) {
     const char *msg = caged_strreturn(codes[i]);
@@ -1713,12 +1714,25 @@ void test_setup_forward_ok(void) {
   close(ctl[1]);
 }
 
+/* caged_setup cannot turn the caller into a PID 1, so it refuses the option
+   instead of running with the host's /proc. */
+void test_setup_private_proc_rejected(void) {
+  reset_fake();
+
+  struct caged_opts opts = {0};
+  opts.private_proc = 1;
+
+  assert(caged_setup(&opts, NULL) == CAGED_ERR_PRIVATE_PROC);
+  assert(fake.create_calls_count == 0);
+}
+
 int main(void) {
   test_setup_mount_ro();
   test_setup_forward_without_loopback();
   test_setup_forward_without_channel();
   test_setup_forward_channel_error();
   test_setup_forward_ok();
+  test_setup_private_proc_rejected();
   test_setup_ok();
   test_setup_released_net_general();
   test_setup_net_port_rules();
