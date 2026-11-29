@@ -1088,6 +1088,171 @@ static void test_mount_ro(void) {
   caged_opts_free(&opts);
 }
 
+/* --- --forward-port ----------------------------------------------------- */
+
+/* argc of a NULL-terminated argv, separator included. */
+#define ARGC(argv) ((int)(sizeof(argv) / sizeof(argv[0])) - 1)
+
+/* The sandbox port defaults to the host port. */
+void test_forward_port_default_sandbox_port(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged",      "--loopback-only",
+                  "--allow-network-sockets", "--allow-connect-port", "8080",
+                  "--forward-port", "8080", "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.n_forward == 1);
+  assert(opts.forward_ports[0].host_port == 8080);
+  assert(opts.forward_ports[0].sandbox_port == 8080);
+  assert(strcmp(cmd[0], "sh") == 0);
+
+  caged_opts_free(&opts);
+}
+
+/* HOST:SANDBOX is the mapping, and the two numbers stay apart. */
+void test_forward_port_explicit_sandbox_port(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--loopback-only", "--allow-network-sockets",
+                  "--allow-connect-port", "2222", "--forward-port", "22:2222",
+                  "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.forward_ports[0].host_port == 22);
+  assert(opts.forward_ports[0].sandbox_port == 2222);
+
+  caged_opts_free(&opts);
+}
+
+/* --allow-connect-tcp covers every forwarded port. */
+void test_forward_port_with_allow_connect_tcp(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--loopback-only", "--allow-network-sockets",
+                  "--allow-connect-tcp", "--forward-port", "8080", "--", "sh",
+                  NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.n_forward == 1);
+
+  caged_opts_free(&opts);
+}
+
+/* Two entries keep the order they were given in. */
+void test_forward_port_repeated(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--loopback-only", "--allow-network-sockets",
+                  "--allow-connect-tcp", "--forward-port", "8080",
+                  "--forward-port", "22:2222", "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) == 0);
+  assert(opts.n_forward == 2);
+  assert(opts.forward_ports[0].sandbox_port == 8080);
+  assert(opts.forward_ports[1].host_port == 22);
+
+  caged_opts_free(&opts);
+}
+
+/* Without a namespace of its own the listener would land on the host. */
+void test_forward_port_needs_loopback_only(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--allow-network-sockets", "--allow-connect-port",
+                  "8080", "--forward-port", "8080", "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) < 0);
+  caged_opts_free(&opts);
+}
+
+/* Without the family released the sandbox cannot create the socket. */
+void test_forward_port_needs_network_sockets(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--loopback-only", "--allow-connect-port", "8080",
+                  "--forward-port", "8080", "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) < 0);
+  caged_opts_free(&opts);
+}
+
+/* Without the Landlock grant the connect from inside is denied. */
+void test_forward_port_needs_connect_port(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--loopback-only", "--allow-network-sockets",
+                  "--allow-connect-port", "9090", "--forward-port", "8080",
+                  "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) < 0);
+  caged_opts_free(&opts);
+}
+
+void test_forward_port_missing_value(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--forward-port", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) < 0);
+  caged_opts_free(&opts);
+}
+
+/* Anything that is not one port, or two, in 1..65535 is a usage error. */
+void test_forward_port_invalid(void) {
+  static const char *bad[] = {"abc",   "0",     "808080", "8080:",
+                              ":8080", "8080:0", "8080:99999", "8080:x"};
+  size_t n = sizeof bad / sizeof bad[0];
+
+  for (size_t k = 0; k < n; k++) {
+    struct caged_opts opts = {0};
+    char **cmd = NULL;
+    char *argv[] = {"caged", "--loopback-only", "--allow-network-sockets",
+                    "--allow-connect-tcp", "--forward-port", (char *)bad[k],
+                    "--", "sh", NULL};
+
+    assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) < 0);
+    caged_opts_free(&opts);
+  }
+}
+
+/* Two entries on the same sandbox port would collide on bind. */
+void test_forward_port_duplicate_sandbox_port(void) {
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  char *argv[] = {"caged", "--loopback-only", "--allow-network-sockets",
+                  "--allow-connect-tcp", "--forward-port", "80:8080",
+                  "--forward-port", "81:8080", "--", "sh", NULL};
+
+  assert(parse_cmd_line(ARGC(argv), argv, &opts, &cmd) < 0);
+  caged_opts_free(&opts);
+}
+
+/* The list has a ceiling, and going over it is a usage error. */
+void test_forward_port_too_many(void) {
+  char *argv[2 * (CAGED_FORWARD_MAX_PORTS + 1) + 6];
+  char ports[CAGED_FORWARD_MAX_PORTS + 1][8];
+  struct caged_opts opts = {0};
+  char **cmd = NULL;
+  int n = 0;
+
+  argv[n++] = "caged";
+  argv[n++] = "--loopback-only";
+  argv[n++] = "--allow-network-sockets";
+  argv[n++] = "--allow-connect-tcp";
+  for (int k = 0; k <= CAGED_FORWARD_MAX_PORTS; k++) {
+    snprintf(ports[k], sizeof ports[k], "%d", 8000 + k);
+    argv[n++] = "--forward-port";
+    argv[n++] = ports[k];
+  }
+  argv[n++] = "--";
+  argv[n++] = "sh";
+  argv[n] = NULL;
+
+  assert(parse_cmd_line(n, argv, &opts, &cmd) < 0);
+  caged_opts_free(&opts);
+}
+
 int main(void) {
   test_mount_ro();
   test_ro_only_one_value();
@@ -1168,6 +1333,17 @@ int main(void) {
   test_report_line_off();
   test_report_fd_reports_usage_error_before_the_flag();
   test_report_fd_prescan_rejects_bad_values();
+  test_forward_port_default_sandbox_port();
+  test_forward_port_explicit_sandbox_port();
+  test_forward_port_with_allow_connect_tcp();
+  test_forward_port_repeated();
+  test_forward_port_needs_loopback_only();
+  test_forward_port_needs_network_sockets();
+  test_forward_port_needs_connect_port();
+  test_forward_port_missing_value();
+  test_forward_port_invalid();
+  test_forward_port_duplicate_sandbox_port();
+  test_forward_port_too_many();
 
   printf("OK\n");
   return 0;

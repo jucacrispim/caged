@@ -7,7 +7,10 @@ TEST_CFLAGS := $(CFLAGS) -O0 -U_FORTIFY_SOURCE -fno-builtin
 WRAP        := -Wl,--wrap=syscall -Wl,--wrap=open -Wl,--wrap=fstat -Wl,--wrap=close -Wl,--wrap=prctl -Wl,--wrap=realloc -Wl,--wrap=strndup \
                -Wl,--wrap=setrlimit -Wl,--wrap=close_range -Wl,--wrap=write \
                -Wl,--wrap=unshare -Wl,--wrap=socket -Wl,--wrap=ioctl \
-               -Wl,--wrap=mount
+               -Wl,--wrap=mount \
+               -Wl,--wrap=listen -Wl,--wrap=accept4 -Wl,--wrap=connect \
+               -Wl,--wrap=pipe2 -Wl,--wrap=fcntl -Wl,--wrap=poll \
+               -Wl,--wrap=splice -Wl,--wrap=sendmsg -Wl,--wrap=recvmsg
 SECCOMP_WRAP := -Wl,--wrap=seccomp_init -Wl,--wrap=seccomp_rule_add_exact \
                 -Wl,--wrap=seccomp_attr_set \
                 -Wl,--wrap=seccomp_load -Wl,--wrap=seccomp_release \
@@ -41,11 +44,11 @@ DOCS_VENV   := $(HOME)/.virtualenvs/caged-docs
 
 # The sandbox is split by subsystem: the setup (caged.c) drives the Landlock
 # layer, the seccomp layer, the namespaces and the environment.
-LIB_SRCS    := caged.c landlock.c seccomp.c namespaces.c env.c
+LIB_SRCS    := caged.c landlock.c seccomp.c namespaces.c env.c forward.c
 CLI_SRCS    := cli.c
 HEADERS     := caged.h caged_internal.h cli.h cli_internal.h
 
-UNIT_TESTS  := test_abi test_allow_access test_parse_cmd_line test_setup test_net test_help test_seccomp_pfc test_env
+UNIT_TESTS  := test_abi test_allow_access test_parse_cmd_line test_setup test_net test_help test_seccomp_pfc test_env test_forward
 UNIT_BINS   := $(addprefix $(BUILD_DIR)/,$(UNIT_TESTS))
 COV_BINS    := $(addprefix $(COV_DIR)/,$(UNIT_TESTS))
 SAN_BINS    := $(addprefix $(SAN_DIR)/,$(UNIT_TESTS))
@@ -58,7 +61,7 @@ SAN_OBJS    := $(addprefix $(SAN_DIR)/,$(LIB_SRCS:.c=.o) $(CLI_SRCS:.c=.o))
 # execve and only has the die paths, which the functional tests cover.
 COV_SOURCES := --filter 'caged\.c$$' --filter 'landlock\.c$$' \
                --filter 'seccomp\.c$$' --filter 'namespaces\.c$$' \
-               --filter 'env\.c$$' --filter 'cli\.c$$'
+               --filter 'env\.c$$' --filter 'cli\.c$$' --filter 'forward\.c$$'
 
 # The library form: libcaged.a is the sandbox and only that (no parser, no
 # main), so a consumer that wants to embed the sandbox links it and includes

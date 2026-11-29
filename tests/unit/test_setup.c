@@ -1504,6 +1504,8 @@ void test_strreturn(void) {
       CAGED_ERR_NETNS,
       CAGED_ERR_CAPABILITIES,
       CAGED_ERR_MOUNT,
+      CAGED_ERR_FORWARD,
+      CAGED_ERR_FORWARD_CHANNEL,
   };
   for (size_t i = 0; i < sizeof codes / sizeof codes[0]; i++) {
     const char *msg = caged_strreturn(codes[i]);
@@ -1626,8 +1628,86 @@ static void test_setup_mount_ro(void) {
   assert(fake.create_calls_count == 0);
 }
 
+/*
+  --forward-port without a namespace of its own would put the listener on the
+  host loopback, over whatever already listens there.
+*/
+void test_setup_forward_without_loopback(void) {
+  setup_reaches_seccomp();
+
+  struct caged_forward_port ports[] = {{8080, 0}};
+  struct caged_opts opts = {0};
+  opts.forward_ports = ports;
+  opts.n_forward = 1;
+  opts.forward_ctl_fd = 4;
+
+  assert(caged_setup(&opts, NULL) == CAGED_ERR_FORWARD);
+  assert(fake.create_calls_count == 0);
+}
+
+/*
+  --forward-port without the channel descriptor cannot expose anything: the
+  caller asked for a proxy and did not provide the way to reach it.
+*/
+void test_setup_forward_without_channel(void) {
+  setup_reaches_seccomp();
+
+  struct caged_forward_port ports[] = {{8080, 0}};
+  struct caged_opts opts = {0};
+  opts.forward_ports = ports;
+  opts.n_forward = 1;
+  opts.loopback_only = 1;
+
+  assert(caged_setup(&opts, NULL) == CAGED_ERR_FORWARD);
+  /* the failure comes before the ruleset exists */
+  assert(fake.create_calls_count == 0);
+}
+
+/* A channel that cannot take the listener stops the setup. */
+void test_setup_forward_channel_error(void) {
+  setup_reaches_seccomp();
+
+  struct caged_forward_port ports[] = {{8080, 0}};
+  struct caged_opts opts = {0};
+  opts.forward_ports = ports;
+  opts.n_forward = 1;
+  opts.loopback_only = 1;
+  opts.forward_ctl_fd = 9999;
+
+  assert(caged_setup(&opts, NULL) == CAGED_ERR_FORWARD_CHANNEL);
+  assert(fake.create_calls_count == 0);
+}
+
+/* The listener is born inside the namespace and travels over the channel. */
+void test_setup_forward_ok(void) {
+  setup_reaches_seccomp();
+
+  int ctl[2];
+  assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, ctl) == 0);
+  unsigned short port = 1;
+  struct caged_forward_port ports[] = {{8080, 0}};
+  struct caged_opts opts = {0};
+  opts.forward_ports = ports;
+  opts.n_forward = 1;
+  opts.loopback_only = 1;
+  opts.forward_ctl_fd = ctl[0];
+
+  assert(caged_setup(&opts, NULL) == CAGED_OK);
+  int fd = caged_forward_recv_fd(ctl[1], &port);
+  assert(fd >= 0);
+  assert(port == 0);
+
+  close(fd);
+  close(ctl[0]);
+  close(ctl[1]);
+}
+
 int main(void) {
   test_setup_mount_ro();
+  test_setup_forward_without_loopback();
+  test_setup_forward_without_channel();
+  test_setup_forward_channel_error();
+  test_setup_forward_ok();
   test_setup_ok();
   test_setup_released_net_general();
   test_setup_net_port_rules();

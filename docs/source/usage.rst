@@ -201,6 +201,55 @@ an ``AF_INET`` socket. The combination that makes loopback usable is:
    Ubuntu 23.10 and later) the setup fails with ``error creating the user
    namespace``.
 
+.. _forward-port:
+
+Forwarding a host port
+~~~~~~~~~~~~~~~~~~~~~~
+
+``--forward-port HOST_PORT[:SANDBOX_PORT]``
+    Publish a TCP port of the host on the sandbox loopback, as
+    ``127.0.0.1:SANDBOX_PORT``. The sandbox port defaults to the host port.
+
+``--loopback-only`` cuts the command off from the host's localhost. This option
+puts one port back at a time. Each entry gets a listener bound to
+``127.0.0.1`` **inside** the namespace, and a proxy outside it connects to the
+host.
+
+.. code-block:: sh
+
+   $ caged --loopback-only --allow-network-sockets \
+           --allow-connect-port 5432 --forward-port 5432 -- ./migrate.py
+   $ psql -h 127.0.0.1 -c 'select 1'     # inside the command: the host's 5432
+
+The two numbers are independent, and the help text is the only place that
+records the mapping:
+
+.. code-block:: sh
+
+   $ caged ... --forward-port 22:2222 -- ./deploy.sh    # host 22, sandbox 2222
+
+The proxy is a child of ``caged``, forked before the namespaces exist because it
+is the side that still reaches the host. It keeps no descriptor above the
+channel, sends its stdio to ``/dev/null``, disables core dumps and installs a
+seccomp filter that allows ``AF_INET`` only. It ends with the command.
+
+Three options are required with it:
+
+- ``--loopback-only``. Without a namespace of its own the listener lands on the
+  host loopback, where it collides with the real service or shadows it.
+- ``--allow-network-sockets``. The command still has to create the ``AF_INET``
+  socket.
+- ``--allow-connect-port SANDBOX_PORT``. The connect from inside the sandbox is
+  a Landlock decision like any other. ``--allow-connect-tcp`` also covers it.
+  This option grants nothing on its own.
+
+Port 0 is refused on both sides, and the list holds up to 16 entries.
+
+.. note::
+
+   TCP only. An entry pointing at a UDP service fails inside the sandbox with
+   ``ECONNREFUSED``, because the listener is TCP.
+
 IPC scopes
 ~~~~~~~~~~
 

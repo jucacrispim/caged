@@ -123,8 +123,64 @@ void test_add_net_rule_fail(void) {
   assert(fake.add_calls_count == 1);
 }
 
+/* caged_push_forward grows the backing array and keeps the order */
+void test_push_forward_grows(void) {
+  struct caged_forward_port *list = NULL;
+  int n = 0;
+  int cap = 0;
+
+  for (int i = 0; i < CAGED_FORWARD_MAX_PORTS; i++) {
+    struct caged_forward_port entry = {(unsigned short)(1000 + i),
+                                       (unsigned short)(2000 + i)};
+    assert(caged_push_forward(&list, &n, &cap, entry) == 0);
+  }
+  assert(n == CAGED_FORWARD_MAX_PORTS);
+  assert(list[0].host_port == 1000);
+  assert(list[n - 1].sandbox_port == 2000 + n - 1);
+
+  free(list);
+}
+
+/* the list has a ceiling: one entry past it is an error */
+void test_push_forward_full(void) {
+  struct caged_forward_port *list = NULL;
+  int n = 0;
+  int cap = 0;
+  struct caged_forward_port entry = {80, 8080};
+
+  for (int i = 0; i < CAGED_FORWARD_MAX_PORTS; i++) {
+    assert(caged_push_forward(&list, &n, &cap, entry) == 0);
+  }
+  assert(caged_push_forward(&list, &n, &cap, entry) < 0);
+  assert(n == CAGED_FORWARD_MAX_PORTS);
+
+  free(list);
+}
+
+/* allocation failure while growing the forward list -> error */
+void test_push_forward_out_of_memory(void) {
+  struct caged_forward_port *list = NULL;
+  int n = 0;
+  int cap = 0;
+  struct caged_forward_port entry = {80, 8080};
+
+  reset_fake();
+  fake.fail_realloc = 1;
+  fake.realloc_err = ENOMEM;
+
+  errno = 0;
+  assert(caged_push_forward(&list, &n, &cap, entry) < 0);
+  assert(n == 0);
+  assert(errno == ENOMEM);
+
+  free(list);
+}
+
 int main(void) {
   test_push_port_grows();
+  test_push_forward_grows();
+  test_push_forward_full();
+  test_push_forward_out_of_memory();
   test_push_port_out_of_memory();
   test_parse_port_valid();
   test_parse_port_invalid();

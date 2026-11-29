@@ -24,6 +24,8 @@
 #include <linux/capability.h>
 #include <linux/landlock.h>
 #include <net/if.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <seccomp.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -192,12 +194,24 @@ int __wrap_mount(const char *source, const char *target,
   caged creates one socket, the AF_INET datagram that brings loopback up, so
   the fake owns the call: a real one would leave a descriptor behind for no
   reason and tell nothing.
+
+  The --forward-port layer creates stream sockets instead, and those are real:
+  the relay is driven over descriptors the kernel knows about. A test that
+  wants the failure sets stream_socket_ret.
 */
+extern int __real_socket(int domain, int type, int protocol);
+
 int __wrap_socket(int domain, int type, int protocol) {
-  (void)protocol;
   fake.socket_calls_count++;
   fake.last_socket_family = domain;
   fake.last_socket_type = type;
+  if ((type & 0xf) != SOCK_DGRAM) {
+    if (fake.stream_socket_ret < 0) {
+      errno = fake.stream_socket_err;
+      return -1;
+    }
+    return __real_socket(domain, type, protocol);
+  }
   if (fake.socket_fd < 0) {
     errno = fake.socket_err;
     return -1;
@@ -533,4 +547,175 @@ int __wrap_seccomp_syscall_resolve_name(const char *name) {
     return __NR_SCMP_ERROR;
   }
   return __real_seccomp_syscall_resolve_name(name);
+}
+
+/*
+  The --forward-port relay. Every one of these delegates to the kernel and only
+  fails when the test sets the matching *_ret, so the relay code runs over real
+  sockets, pipes and poll while each error path stays reachable.
+*/
+
+extern int __real_listen(int fd, int backlog);
+
+int __wrap_listen(int fd, int backlog) {
+  fake.listen_calls_count++;
+  if (fake.listen_ret < 0) {
+    errno = fake.listen_err;
+    return -1;
+  }
+  return __real_listen(fd, backlog);
+}
+
+extern int __real_accept4(int fd, struct sockaddr *addr, socklen_t *len,
+                          int flags);
+
+int __wrap_accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
+  fake.accept_calls_count++;
+  if (fake.accept_ret < 0 && (fake.accept_fail_at == 0 ||
+                              fake.accept_calls_count == fake.accept_fail_at)) {
+    errno = fake.accept_err;
+    return -1;
+  }
+  return __real_accept4(fd, addr, len, flags);
+}
+
+extern int __real_connect(int fd, const struct sockaddr *addr, socklen_t len);
+
+int __wrap_connect(int fd, const struct sockaddr *addr, socklen_t len) {
+  fake.connect_calls_count++;
+  if (addr != NULL && addr->sa_family == AF_INET) {
+    fake.last_connect_port = (int)ntohs(((struct sockaddr_in *)addr)->sin_port);
+  }
+  if (fake.connect_ret < 0) {
+    errno = fake.connect_err;
+    return -1;
+  }
+  return __real_connect(fd, addr, len);
+}
+
+extern int __real_pipe2(int pipefd[2], int flags);
+
+int __wrap_pipe2(int pipefd[2], int flags) {
+  fake.pipe2_calls_count++;
+  fake.last_pipe2_flags = flags;
+  if (fake.pipe2_ret < 0 && (fake.pipe2_fail_at == 0 ||
+                             fake.pipe2_calls_count == fake.pipe2_fail_at)) {
+    errno = fake.pipe2_err;
+    return -1;
+  }
+  return __real_pipe2(pipefd, flags);
+}
+
+/*
+  Every fcntl() caged and the relay issue takes an int argument: the descriptor
+  flags of --report-fd and F_GETFL/F_SETFL of the relay. Everything else goes to
+  the real one with its pointer, because libgcov locks its own files with
+  F_SETLK while the process exits.
+*/
+extern int __real_fcntl(int fd, int cmd, ...);
+
+int __wrap_fcntl(int fd, int cmd, ...) {
+  va_list ap;
+  void *ptr = NULL;
+  int arg = 0;
+  /* 0: no argument, 1: int, 2: pointer */
+  int kind = 2;
+
+  switch (cmd) {
+  case F_GETFD:
+  case F_GETFL:
+    kind = 0;
+    break;
+  case F_SETFD:
+  case F_SETFL:
+    kind = 1;
+    break;
+  default:
+    break;
+  }
+  if (kind != 0) {
+    va_start(ap, cmd);
+    if (kind == 1) {
+      arg = va_arg(ap, int);
+    } else {
+      ptr = va_arg(ap, void *);
+    }
+    va_end(ap);
+  }
+
+  fake.fcntl_calls_count++;
+  if (fake.fcntl_ret < 0 && (fake.fcntl_fail_at == 0 ||
+                             fake.fcntl_calls_count == fake.fcntl_fail_at)) {
+    errno = fake.fcntl_err;
+    return -1;
+  }
+  if (kind == 1) {
+    return __real_fcntl(fd, cmd, arg);
+  }
+  if (kind == 2) {
+    return __real_fcntl(fd, cmd, ptr);
+  }
+  return __real_fcntl(fd, cmd);
+}
+
+extern int __real_poll(struct pollfd *fds, nfds_t nfds, int timeout);
+
+int __wrap_poll(struct pollfd *fds, nfds_t nfds, int timeout) {
+  fake.poll_calls_count++;
+  fake.last_poll_nfds = (unsigned long)nfds;
+  fake.last_poll_timeout = timeout;
+  if (fake.poll_ret < 0) {
+    errno = fake.poll_err;
+    return -1;
+  }
+  return __real_poll(fds, nfds, timeout);
+}
+
+extern ssize_t __real_splice(int fd_in, loff_t *off_in, int fd_out,
+                             loff_t *off_out, size_t len, unsigned int flags);
+
+ssize_t __wrap_splice(int fd_in, loff_t *off_in, int fd_out, loff_t *off_out,
+                      size_t len, unsigned int flags) {
+  fake.splice_calls_count++;
+  fake.last_splice_flags = (unsigned long)flags;
+  if (fake.splice_zero) {
+    return 0;
+  }
+  if (fake.splice_ret < 0 && (fake.splice_fail_at == 0 ||
+                              fake.splice_calls_count == fake.splice_fail_at)) {
+    errno = fake.splice_err;
+    return -1;
+  }
+  if (fake.splice_ret > 0) {
+    return fake.splice_ret;
+  }
+  return __real_splice(fd_in, off_in, fd_out, off_out, len, flags);
+}
+
+extern ssize_t __real_sendmsg(int fd, const struct msghdr *msg, int flags);
+
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags) {
+  fake.sendmsg_calls_count++;
+  if (fake.sendmsg_ret < 0) {
+    errno = fake.sendmsg_err;
+    return -1;
+  }
+  if (fake.sendmsg_ret > 0) {
+    return fake.sendmsg_ret;
+  }
+  return __real_sendmsg(fd, msg, flags);
+}
+
+extern ssize_t __real_recvmsg(int fd, struct msghdr *msg, int flags);
+
+ssize_t __wrap_recvmsg(int fd, struct msghdr *msg, int flags) {
+  fake.recvmsg_calls_count++;
+  if (fake.recvmsg_ret < 0) {
+    errno = fake.recvmsg_err;
+    return -1;
+  }
+  if (fake.recvmsg_ret > 0) {
+    return fake.recvmsg_ret;
+  }
+  return __real_recvmsg(fd, msg, flags);
 }

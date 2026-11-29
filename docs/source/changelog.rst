@@ -9,6 +9,16 @@ Repeat the option to protect multiple paths, including paths under ``--rw``.
 The mount applies only to the command's namespace and grants no read access.
 This option requires Linux 5.12 or later.
 
+Add ``--forward-port HOST_PORT[:SANDBOX_PORT]`` to publish a TCP port of the
+host on the sandbox loopback. It is the way back into a ``--loopback-only``
+sandbox: each entry gets a listener bound to ``127.0.0.1`` inside the namespace,
+and a proxy process connects to the host's matching port. The proxy is forked
+before the namespaces exist, receives the listeners over a unix socket, and
+installs its own seccomp filter that allows ``AF_INET`` only. The option needs
+``--loopback-only``, ``--allow-network-sockets`` and ``--allow-connect-port`` on
+the sandbox port, and it grants nothing by itself. TCP only, up to 16 entries.
+See :ref:`forward-port` in the usage guide.
+
 v0.7.0
 ------
 

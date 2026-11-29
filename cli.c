@@ -111,6 +111,11 @@ void print_help(FILE *out) {
       "  --allow-sysv-ipc               allow System V IPC (shm, msg, sem)\n"
       "  --loopback-only                give the command its own network\n"
       "                                 namespace with only loopback up\n"
+      "  --forward-port HOST[:SANDBOX]  publish host TCP port HOST on the\n"
+      "                                 sandbox loopback as port SANDBOX\n"
+      "                                 (default: HOST). Needs --loopback-only,\n"
+      "                                 --allow-network-sockets and\n"
+      "                                 --allow-connect-port SANDBOX\n"
       "  --private-tmp [PATH]           give the command its own /tmp: a fresh\n"
       "                                 1G tmpfs, or PATH bind-mounted on it\n"
       "  --mount-ro PATH               mount PATH read-only (repeatable)\n"
@@ -273,6 +278,116 @@ int caged_push_env(char ***list, int *n, int *cap, const char *entry) {
   return 0;
 }
 
+/*
+  Appends one --forward-port entry, growing the backing array (doubling its
+  capacity) when it is full. Returns 0 on success, -1 on allocation failure or
+  when the list already holds CAGED_FORWARD_MAX_PORTS entries.
+*/
+int caged_push_forward(struct caged_forward_port **list, int *n, int *cap,
+                       struct caged_forward_port entry) {
+  if (*n == CAGED_FORWARD_MAX_PORTS) {
+    return -1;
+  }
+  if (*n == *cap) {
+    int new_cap = *cap ? *cap * 2 : 4;
+    struct caged_forward_port *grown =
+        realloc(*list, (size_t)new_cap * sizeof **list);
+    if (grown == NULL) {
+      return -1;
+    }
+    *list = grown;
+    *cap = new_cap;
+  }
+  (*list)[(*n)++] = entry;
+  return 0;
+}
+
+/*
+  Parses HOST_PORT[:SANDBOX_PORT] and appends the entry. The sandbox port
+  defaults to the host port.
+
+  Two entries cannot share the sandbox port: the second bind would fail with
+  EADDRINUSE and the message would not say which entry it was, so it is caught
+  here.
+*/
+static int parse_forward_port(const char *s, struct caged_opts *opts) {
+  const char *colon = strchr(s, ':');
+  size_t host_len = strlen(s);
+  struct caged_forward_port entry = {0};
+
+  if (colon != NULL) {
+    host_len = (size_t)(colon - s);
+  }
+  /* a port is at most five digits, and the value itself is checked below */
+  if (host_len == 0 || host_len >= 6) {
+    return -1;
+  }
+  char host[6];
+  memcpy(host, s, host_len);
+  host[host_len] = '\0';
+  const char *sandbox = colon == NULL ? host : colon + 1;
+
+  if (caged_parse_port(host, &entry.host_port) < 0) {
+    return -1;
+  }
+  if (caged_parse_port(sandbox, &entry.sandbox_port) < 0) {
+    return -1;
+  }
+  if (entry.host_port == 0 || entry.sandbox_port == 0) {
+    return -1;
+  }
+  for (int k = 0; k < opts->n_forward; k++) {
+    if (opts->forward_ports[k].sandbox_port == entry.sandbox_port) {
+      return -1;
+    }
+  }
+  return caged_push_forward(&opts->forward_ports, &opts->n_forward,
+                            &opts->cap_forward, entry);
+}
+
+/* True when Landlock lets the command connect to `port`. */
+static int connect_port_allowed(const struct caged_opts *opts,
+                                unsigned short port) {
+  if (opts->released_net & LANDLOCK_ACCESS_NET_CONNECT_TCP) {
+    return 1;
+  }
+  for (int k = 0; k < opts->n_connect; k++) {
+    if (opts->connect_ports[k] == port) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/*
+  Checks the --forward-port entries against the rest of the options, once the
+  whole list is read: --allow-connect-port may come before or after
+  --forward-port.
+
+  Without --loopback-only the listener lands on the host's loopback, where it
+  either collides with the real service or shadows it. Without
+  --allow-network-sockets the sandbox cannot create the AF_INET socket, and
+  without the Landlock grant the connect from inside the sandbox is denied.
+*/
+static int validate_forward(const struct caged_opts *opts) {
+  if (opts->n_forward == 0) {
+    return 0;
+  }
+  if (!opts->loopback_only) {
+    return fatal("--forward-port needs --loopback-only");
+  }
+  if (!opts->allow_network_sockets) {
+    return fatal("--forward-port needs --allow-network-sockets");
+  }
+  for (int k = 0; k < opts->n_forward; k++) {
+    if (!connect_port_allowed(opts, opts->forward_ports[k].sandbox_port)) {
+      return fatal(
+          "--forward-port needs --allow-connect-port on its sandbox port");
+    }
+  }
+  return 0;
+}
+
 int parse_cmd_line(int argc, char *argv[], struct caged_opts *opts,
                    char ***cmd) {
   if (cmd != NULL) {
@@ -347,6 +462,15 @@ int parse_cmd_line(int argc, char *argv[], struct caged_opts *opts,
         opts->private_tmp_src = argv[i];
         i += 1;
       }
+    } else if (strcmp(argv[i], "--forward-port") == 0) {
+      if (i + 1 >= argc) {
+        return fatal("--forward-port must have a value");
+      }
+      if (parse_forward_port(argv[i + 1], opts) < 0) {
+        return fatal("--forward-port must be HOST_PORT[:SANDBOX_PORT], both "
+                     "in 1..65535, one entry per sandbox port");
+      }
+      i += 2;
     } else if (strcmp(argv[i], "--mount-ro") == 0) {
       if (i + 1 >= argc || argv[i + 1][0] == '-') {
         return fatal("--mount-ro must have a path");
@@ -452,6 +576,9 @@ int parse_cmd_line(int argc, char *argv[], struct caged_opts *opts,
     } else if (strcmp(argv[i], "--") == 0) {
       if (i + 1 >= argc) {
         return fatal("missing command after --");
+      }
+      if (validate_forward(opts) < 0) {
+        return -1;
       }
       i++;
       if (cmd != NULL) {

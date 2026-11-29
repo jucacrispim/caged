@@ -184,6 +184,60 @@ struct fake_context {
   /* every /proc entry opened and every line written, in order */
   const char *proc_paths[8];
   char proc_writes[8][64];
+
+  /*
+    The --forward-port relay. These calls delegate to the kernel by default and
+    only fail when the test asks for it, so the relay runs over real sockets,
+    pipes and poll while its error paths stay reachable.
+
+    0 in every `*_ret` means "delegate". A negative value is the failure, and
+    `*_fail_at` picks which call of a sequence fails.
+  */
+  int stream_socket_ret;
+  int stream_socket_err;
+  int listen_ret;
+  int listen_err;
+  int accept_ret;
+  int accept_err;
+  /* fail only the Nth accept4() call. 0 fails every call when accept_ret is
+     negative, which is how the relay gets a first pass that works. */
+  int accept_fail_at;
+  int connect_ret;
+  int connect_err;
+  int pipe2_ret;
+  int pipe2_err;
+  int pipe2_fail_at;
+  int fcntl_ret;
+  int fcntl_err;
+  int fcntl_fail_at;
+  int poll_ret;
+  int poll_err;
+  /* negative fails with splice_err, positive is forced as the byte count */
+  int splice_ret;
+  int splice_err;
+  int splice_fail_at;
+  /* makes splice() report zero bytes, the count real fds do not reach */
+  int splice_zero;
+  int sendmsg_ret;
+  int sendmsg_err;
+  int recvmsg_ret;
+  int recvmsg_err;
+
+  /* forward spies */
+  int listen_calls_count;
+  int accept_calls_count;
+  int connect_calls_count;
+  int pipe2_calls_count;
+  int fcntl_calls_count;
+  int poll_calls_count;
+  int splice_calls_count;
+  int sendmsg_calls_count;
+  int recvmsg_calls_count;
+  int last_pipe2_flags;
+  unsigned long last_splice_flags;
+  unsigned long last_poll_nfds;
+  int last_poll_timeout;
+  int last_connect_port;
 };
 
 extern struct fake_context fake;

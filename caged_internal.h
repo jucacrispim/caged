@@ -193,4 +193,46 @@ int caged_apply_rlimits(long max_procs);
 int caged_close_inherited_fds(int report_fd);
 int caged_abi_satisfies(long abi, long require);
 
+/* The --forward-port proxy (forward.c). */
+#define CAGED_FORWARD_BACKLOG 128
+#define CAGED_FORWARD_MAX_CONN 32
+/* bytes moved per splice pass */
+#define CAGED_FORWARD_SLICE (64 * 1024)
+
+/*
+  One relayed connection. A direction is an index: 0 moves bytes from the
+  sandbox to the host (sock[0] -> sock[1]) and 1 the other way, so the source
+  of direction d is sock[d] and its destination is sock[1 - d].
+
+  Each direction owns a pipe: splice() needs a pipe on one side, and the bytes
+  that did not fit in the destination buffer wait there instead of in a buffer
+  of ours. pending[d] says how many of those bytes there are.
+*/
+struct caged_forward_conn {
+  int sock[2];
+  int pipe_fd[2][2];
+  size_t pending[2];
+  int open[2];
+};
+
+struct caged_forward_proxy {
+  int n_listeners;
+  int listener_fd[CAGED_FORWARD_MAX_PORTS];
+  unsigned short host_port[CAGED_FORWARD_MAX_PORTS];
+  struct caged_forward_conn conns[CAGED_FORWARD_MAX_CONN];
+};
+
+int caged_forward_send_fd(int ctl_fd, int fd, unsigned short port);
+int caged_forward_recv_fd(int ctl_fd, unsigned short *port);
+int caged_forward_find_port(const struct caged_forward_port *ports, int n,
+                            unsigned short sandbox_port);
+int caged_forward_receive(int ctl_fd, const struct caged_forward_port *ports,
+                          int n, struct caged_forward_proxy *proxy);
+int caged_forward_nonblock(int fd);
+int caged_forward_accept(struct caged_forward_proxy *proxy, int idx);
+int caged_forward_pump(struct caged_forward_conn *conn, int dir);
+void caged_forward_close_conn(struct caged_forward_conn *conn);
+int caged_forward_iterate(struct caged_forward_proxy *proxy, int timeout);
+int caged_forward_run(struct caged_forward_proxy *proxy);
+
 #endif

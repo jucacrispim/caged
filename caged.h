@@ -85,7 +85,29 @@ enum caged_return {
   CAGED_ERR_NETNS,
   CAGED_ERR_CAPABILITIES,
   CAGED_ERR_MOUNT,
+  CAGED_ERR_FORWARD,
+  CAGED_ERR_FORWARD_CHANNEL,
 };
+
+/*
+  One --forward-port entry: a TCP port of the host, reachable inside the
+  sandbox as 127.0.0.1:sandbox_port. The two numbers do not have to match, and
+  the help text is the only place that records the mapping.
+*/
+struct caged_forward_port {
+  unsigned short host_port;
+  unsigned short sandbox_port;
+};
+
+/* How many --forward-port entries the proxy can hold. */
+#define CAGED_FORWARD_MAX_PORTS 16
+
+/*
+  The descriptor the proxy keeps the channel on. Moving it to a fixed number is
+  what lets one close_range drop the rest of the inherited descriptors, the
+  caller's end of the channel included.
+*/
+#define CAGED_FORWARD_CTL_FD 3
 
 struct caged_opts {
   const char **r_dir;
@@ -150,6 +172,27 @@ struct caged_opts {
   const char **mount_ro;
   int n_mount_ro;
   int cap_mount_ro;
+  /*
+    Host TCP ports the command reaches on its own loopback. Each entry becomes
+    a listener inside the network namespace of loopback_only, and the proxy
+    relays it to the host.
+
+    The entry grants nothing on its own: the sandbox port still needs
+    --allow-connect-port (or --allow-connect-tcp), and the family still needs
+    allow_network_sockets. It also needs loopback_only: without a namespace of
+    its own the listener would land on the host's loopback, where it either
+    collides with the real service or shadows it.
+  */
+  struct caged_forward_port *forward_ports;
+  int n_forward;
+  int cap_forward;
+  /*
+    The descriptor the listeners travel over to the proxy process, which the
+    front end forks before the namespaces exist. 0 means "no proxy": an
+    embedder that keeps everything in one process leaves it at 0 and nothing is
+    exposed. Otherwise it has to be >= 3, like report_fd.
+  */
+  int forward_ctl_fd;
   long max_procs;
   long require_abi;
   int keep_env;
@@ -209,6 +252,24 @@ enum caged_return caged_setup(const struct caged_opts *opts, char ***env);
 
 /* Releases the memory held by the lists of a caged_opts. */
 void caged_opts_free(struct caged_opts *opts);
+
+/*
+  The two halves of --forward-port, one per process.
+
+  caged_forward_expose runs from caged_setup, after the namespaces exist: it
+  creates one listener per entry inside that network namespace and sends each
+  one over ctl_fd to the proxy.
+
+  caged_forward_child runs in the proxy, which the caller forks before the
+  namespaces are built: it receives those listeners and relays them to the
+  host. It does not return while the sandbox runs, so a caller that keeps
+  everything in one process leaves forward_ctl_fd at 0 instead.
+*/
+enum caged_return caged_forward_expose(int ctl_fd,
+                                       const struct caged_forward_port *ports,
+                                       int n);
+int caged_forward_child(int ctl_fd, const struct caged_forward_port *ports,
+                        int n);
 
 /*
   Command-line front-end helpers, used by main.c. They are declared here

@@ -51,11 +51,18 @@ void caged_opts_free(struct caged_opts *opts) {
   opts->connect_ports = NULL;
   opts->bind_ports = NULL;
   opts->env = NULL;
+  opts->mount_ro = NULL;
+  opts->forward_ports = NULL;
   opts->n_r = 0;
   opts->n_rw = 0;
   opts->n_connect = 0;
   opts->n_bind = 0;
   opts->n_env = 0;
+  opts->n_mount_ro = 0;
+  opts->n_forward = 0;
+  opts->cap_mount_ro = 0;
+  opts->cap_forward = 0;
+  opts->forward_ctl_fd = 0;
   /* private_tmp_src points into the caller's argv: nothing to free. */
   opts->private_tmp_src = NULL;
   opts->cap_r = 0;
@@ -165,6 +172,10 @@ const char *caged_strreturn(enum caged_return r) {
     return "error dropping capabilities";
   case CAGED_ERR_MOUNT:
     return "error setting up a private mount";
+  case CAGED_ERR_FORWARD:
+    return "error setting up a forwarded port";
+  case CAGED_ERR_FORWARD_CHANNEL:
+    return "error sending a forwarded port to the proxy";
   }
   return "unknown error";
 }
@@ -205,6 +216,28 @@ enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
         opts->loopback_only, opts->mount_ro, opts->n_mount_ro);
     if (ns != CAGED_OK) {
       return ns;
+    }
+  }
+  /*
+    The forwarded ports come right after the namespaces, which is where their
+    listeners are born, and before Landlock and seccomp, which deny the AF_INET
+    socket and the channel write once they are in place.
+  */
+  if (opts->n_forward > 0) {
+    /*
+      Without a namespace of its own the listener would land on the host
+      loopback, where it shadows whatever already listens on that port.
+    */
+    if (!opts->loopback_only) {
+      return CAGED_ERR_FORWARD;
+    }
+    if (opts->forward_ctl_fd < 3) {
+      return CAGED_ERR_FORWARD;
+    }
+    enum caged_return fwd = caged_forward_expose(
+        opts->forward_ctl_fd, opts->forward_ports, opts->n_forward);
+    if (fwd != CAGED_OK) {
+      return fwd;
     }
   }
   long abi = caged_check_abi();

@@ -45,4 +45,9 @@ int caged_push_port(unsigned short **list, int *n, int *cap,
 /* Appends `entry` to a dynamic list. 0 on success, -1 on OOM. */
 int caged_push_env(char ***list, int *n, int *cap, const char *entry);
 
+/* Appends one --forward-port entry. 0 on success, -1 on OOM or when the list
+   is full. */
+int caged_push_forward(struct caged_forward_port **list, int *n, int *cap,
+                       struct caged_forward_port entry);
+
 #endif

@@ -626,6 +626,87 @@ print(r, ctypes.get_errno())
 # inside and the sandbox's is invisible from outside. --rw /tmp then grants the
 # private directory, not the shared one -- which is the whole point.
 
+# --- --forward-port -------------------------------------------------------
+# A port of the host is published inside the sandbox network namespace. The
+# service runs outside the cage, on the host loopback, and the command reaches
+# it as its own 127.0.0.1; a port that was not listed does not exist there, so
+# the connect is refused (111) instead of denied (13).
+
+# Starts a one-shot TCP service on the host and leaves its pid in srv_pid. The
+# ephemeral port it got is written to the file in $1.
+spawn_host_service() {
+  $PYTHON -c "
+import socket
+s = socket.socket()
+s.bind(('127.0.0.1', 0))
+s.listen(1)
+print(s.getsockname()[1], flush=True)
+c, _ = s.accept()
+c.recv(64)
+c.sendall(b'pong')
+c.close()
+s.close()
+" > "$1" &
+  srv_pid=$!
+}
+
+# Waits for the service of spawn_host_service to print its port.
+wait_for_port() {
+  i=0
+  while [ ! -s "$1" ] && [ "$i" -lt 200 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  cat "$1"
+}
+
+test_forward_port_reaches_the_host() {
+  if ! skip_no_userns "forward-port: the listed host port answers inside"; then
+    return
+  fi
+  spawn_host_service "$work/fwd.port"
+  fwd_pid=$srv_pid
+  spawn_host_service "$work/other.port"
+  other_pid=$srv_pid
+  fwd=$(wait_for_port "$work/fwd.port")
+  other=$(wait_for_port "$work/other.port")
+
+  out=$(CAGED_DISABLE_WARNINGS=1 $CAGED $RO_PY --loopback-only \
+        --allow-network-sockets --allow-connect-port "$fwd" \
+        --forward-port "$fwd" -- "$PYTHON" -c "
+import socket
+c = socket.create_connection(('127.0.0.1', $fwd), timeout=5)
+c.sendall(b'ping')
+print(c.recv(64).decode())
+" 2>&1)
+  check "forward-port: the listed host port answers inside" pong "$out"
+
+  # the other service is listening on the host too, and the Landlock grant for
+  # its port is there: a 111 can only come from the namespace
+  out=$(CAGED_DISABLE_WARNINGS=1 $CAGED $RO_PY --loopback-only \
+        --allow-network-sockets --allow-connect-port "$other" \
+        --allow-connect-port "$fwd" --forward-port "$fwd" -- "$PYTHON" -c "
+import socket
+try:
+    socket.create_connection(('127.0.0.1', $other), timeout=2)
+except OSError as e:
+    print(e.errno)
+else:
+    print('connected')
+" 2>&1)
+  check "forward-port: a port that was not listed is not published" 111 "$out"
+
+  kill "$other_pid" 2>/dev/null
+  wait "$fwd_pid" 2>/dev/null
+}
+
+# Without a namespace of its own the listener would land on the host loopback,
+# where it either collides with the real service or shadows it.
+test_forward_port_needs_the_namespace() {
+  $CAGED --forward-port 8080 -- true >/dev/null 2>&1
+  check "forward-port without --loopback-only is a usage error" 2 $?
+}
+
 # /tmp is writable when it is granted
 test_private_tmp_writes() {
   if ! skip_no_userns "private-tmp: /tmp is writable when granted"; then
@@ -1138,6 +1219,9 @@ main() {
   test_loopback_only_keeps_lo_up
   test_loopback_only_keeps_families_denied
   test_loopback_only_still_denies_unshare
+
+  test_forward_port_reaches_the_host
+  test_forward_port_needs_the_namespace
 
   test_private_tmp_writes
   test_private_tmp_hides_host_tmp
