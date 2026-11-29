@@ -79,6 +79,27 @@ skip_no_userns() {
   return 0
 }
 
+# --private-proc builds a pid namespace and mounts a fresh procfs over /proc.
+# Only the PID 1 of a pid namespace can mount a procfs, and a PID 1 ignores the
+# default signal actions, so the command cannot be that PID 1: the shim is PID
+# 1, the command is PID 2, and the shim forwards the signals. It needs the same
+# unprivileged user namespace as the other namespace options.
+PRIVATE_PROC=1
+if [ "$USER_NS" -eq 0 ] ||
+   ! CAGED_DISABLE_WARNINGS=1 $CAGED $RO --private-proc -- true >/dev/null 2>&1; then
+  PRIVATE_PROC=0
+  printf 'WARN - --private-proc is unavailable; its tests will be skipped.\n' >&2
+fi
+
+# skip_no_private_proc NAME  (returns 1 when the test must not run)
+skip_no_private_proc() {
+  if [ "$PRIVATE_PROC" -eq 0 ]; then
+    ok "$1 (skipped: --private-proc unavailable)"
+    return 1
+  fi
+  return 0
+}
+
 # Creates a socket from inside the cage and prints "created" or the errno of
 # the failure. $1 = extra caged flags, $2 = python expression creating it.
 socket_probe() {
@@ -707,6 +728,168 @@ test_forward_port_needs_the_namespace() {
   check "forward-port without --loopback-only is a usage error" 2 $?
 }
 
+# --- --private-proc -------------------------------------------------------
+# The PID 1 mounts the procfs and forks the command, so the command is PID 2
+# and /proc/self points to it. The option grants read on /proc by itself: the
+# mount replaces the directory that grant resolves against.
+
+test_private_proc_command_is_pid2() {
+  if ! skip_no_private_proc "private-proc: the command is PID 2 of its namespace"; then
+    return
+  fi
+  out=$(CAGED_DISABLE_WARNINGS=1 $CAGED $RO_PY --private-proc -- "$PYTHON" -c "
+import os
+print(os.getpid(), os.readlink('/proc/self'))
+" 2>&1)
+  check "private-proc: the command is PID 2 of its namespace" "2 2" "$out"
+}
+
+# The shim is the parent of the command, and the pid inside the namespace is
+# what /proc reports: not the host pid of the same process.
+test_private_proc_status() {
+  if ! skip_no_private_proc "private-proc: Pid 2, PPid 1, NSpid 2"; then
+    return
+  fi
+  out=$(CAGED_DISABLE_WARNINGS=1 $CAGED $RO_PY --private-proc -- "$PYTHON" -c "
+st = dict(line.split(':', 1) for line in open('/proc/self/status') if ':' in line)
+print(st['Pid'].strip(), st['PPid'].strip(), st['NSpid'].strip())
+" 2>&1)
+  check "private-proc: Pid 2, PPid 1, NSpid 2" "2 1 2" "$out"
+}
+
+# A pid namespace renumbers from 1, so a pid of the host does not exist in
+# this /proc: the namespace holds the shim and the command, nothing else.
+test_private_proc_hides_host_pids() {
+  if ! skip_no_private_proc "private-proc: the host's processes are not in /proc"; then
+    return
+  fi
+  sleep 30 &
+  host_pid=$!
+  out=$(CAGED_DISABLE_WARNINGS=1 $CAGED $RO_PY --private-proc -- "$PYTHON" -c "
+import os
+pids = sorted(int(p) for p in os.listdir('/proc') if p.isdigit())
+print(' '.join(str(p) for p in pids), os.path.exists('/proc/$host_pid'))
+" 2>&1)
+  kill "$host_pid" 2>/dev/null
+  wait "$host_pid" 2>/dev/null
+  check "private-proc: the host's processes are not in /proc" "1 2 False" "$out"
+}
+
+# /proc/self/maps is what valgrind and the sanitizers read, and it is the
+# reason the option exists.
+test_private_proc_maps_readable() {
+  if ! skip_no_private_proc "private-proc: /proc/self/maps is readable"; then
+    return
+  fi
+  out=$(CAGED_DISABLE_WARNINGS=1 $CAGED $RO_PY --private-proc -- "$PYTHON" -c "
+data = open('/proc/self/maps').read()
+print('ok' if data.strip() else 'empty')
+" 2>&1)
+  check "private-proc: /proc/self/maps is readable" ok "$out"
+}
+
+# The grant is /proc and nothing else.
+test_private_proc_grants_only_proc() {
+  if ! skip_no_private_proc "private-proc grants /proc and nothing else"; then
+    return
+  fi
+  printf 'secret\n' > "$work/private-proc-secret.txt"
+  CAGED_DISABLE_WARNINGS=1 $CAGED $RO --private-proc -- \
+      cat "$work/private-proc-secret.txt" >/dev/null 2>&1
+  check_ne "private-proc grants /proc and nothing else" 0 $?
+}
+
+# The mount is read-only. /proc/self/comm is a file the process may change, so
+# a permission error would mean the mount is not what refuses it: the errno
+# has to be EROFS (30).
+test_private_proc_mount_is_read_only() {
+  if ! skip_no_private_proc "private-proc: the private /proc is read-only"; then
+    return
+  fi
+  out=$(CAGED_DISABLE_WARNINGS=1 $CAGED $RO_PY --private-proc --rw / -- \
+        "$PYTHON" -c "
+try:
+    open('/proc/self/comm', 'w').write('x')
+except OSError as e:
+    print(e.errno)
+else:
+    print('written')
+" 2>&1)
+  check "private-proc: the private /proc is read-only" 30 "$out"
+}
+
+# The command's own exit status is what the caller sees.
+test_private_proc_keeps_the_exit_status() {
+  if ! skip_no_private_proc "private-proc: the command's exit status is kept"; then
+    return
+  fi
+  CAGED_DISABLE_WARNINGS=1 $CAGED $RO --private-proc -- sh -c 'exit 7' 2>/dev/null
+  check "private-proc: the command's exit status is kept" 7 $?
+}
+
+# A signal sent to the supervisor crosses two process boundaries: the
+# supervisor forwards it to the PID 1, which forwards it to the command. The
+# command's own trap is what proves the whole chain worked, since 7 is a status
+# neither process of the cage produces by itself.
+test_private_proc_sigterm_reaches_the_command() {
+  if ! skip_no_private_proc "private-proc: SIGTERM reaches the command"; then
+    return
+  fi
+  CAGED_DISABLE_WARNINGS=1 $CAGED $RO --private-proc -- \
+      sh -c 'trap "exit 7" TERM; sleep 30 & wait' 2>/dev/null &
+  cage=$!
+  sleep 1
+  kill -TERM "$cage" 2>/dev/null
+  wait "$cage" 2>/dev/null
+  check "private-proc: SIGTERM reaches the command" 7 $?
+}
+
+# Ctrl-C is the same path with SIGINT.
+test_private_proc_sigint_reaches_the_command() {
+  if ! skip_no_private_proc "private-proc: SIGINT reaches the command"; then
+    return
+  fi
+  CAGED_DISABLE_WARNINGS=1 $CAGED $RO --private-proc -- \
+      sh -c 'trap "exit 9" INT; sleep 30 & wait' 2>/dev/null &
+  cage=$!
+  sleep 1
+  kill -INT "$cage" 2>/dev/null
+  wait "$cage" 2>/dev/null
+  check "private-proc: SIGINT reaches the command" 9 $?
+}
+
+# A command killed by a signal becomes 128 + N: neither the shim nor the
+# supervisor can re-raise a signal against itself.
+test_private_proc_signal_status() {
+  if ! skip_no_private_proc "private-proc: a signal death becomes 128 + N"; then
+    return
+  fi
+  CAGED_DISABLE_WARNINGS=1 $CAGED $RO --private-proc -- sleep 30 2>/dev/null &
+  cage=$!
+  sleep 1
+  kill -TERM "$cage" 2>/dev/null
+  wait "$cage" 2>/dev/null
+  check "private-proc: a signal death becomes 128 + N" 143 $?
+}
+
+# Without the private mount a grant on /proc names the host's directory, where
+# every process of the same uid has its environment readable.
+test_ro_proc_without_private_proc_exits_2() {
+  $CAGED --ro /proc -- true >/dev/null 2>&1
+  check "--ro /proc without --private-proc exits 2" 2 $?
+}
+
+# The private mount is read-only, so a write grant on it says nothing.
+test_rw_proc_with_private_proc_exits_2() {
+  $CAGED --private-proc --rw /proc -- true >/dev/null 2>&1
+  check "--rw /proc with --private-proc exits 2" 2 $?
+}
+
+test_mount_ro_proc_with_private_proc_exits_2() {
+  $CAGED --private-proc --mount-ro /proc -- true >/dev/null 2>&1
+  check "--mount-ro /proc with --private-proc exits 2" 2 $?
+}
+
 # /tmp is writable when it is granted
 test_private_tmp_writes() {
   if ! skip_no_userns "private-tmp: /tmp is writable when granted"; then
@@ -1222,6 +1405,20 @@ main() {
 
   test_forward_port_reaches_the_host
   test_forward_port_needs_the_namespace
+
+  test_private_proc_command_is_pid2
+  test_private_proc_status
+  test_private_proc_hides_host_pids
+  test_private_proc_maps_readable
+  test_private_proc_grants_only_proc
+  test_private_proc_mount_is_read_only
+  test_private_proc_keeps_the_exit_status
+  test_private_proc_sigterm_reaches_the_command
+  test_private_proc_sigint_reaches_the_command
+  test_private_proc_signal_status
+  test_ro_proc_without_private_proc_exits_2
+  test_rw_proc_with_private_proc_exits_2
+  test_mount_ro_proc_with_private_proc_exits_2
 
   test_private_tmp_writes
   test_private_tmp_hides_host_tmp
