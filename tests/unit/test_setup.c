@@ -1780,6 +1780,7 @@ void test_setup_pid1_ok(void) {
 
   assert(caged_setup_pid1(&opts) == CAGED_OK);
   assert(fake.unshare_calls_count == 3);
+  assert(abi_found == 6);
   assert(fake.unshare_flags[0] == CLONE_NEWUSER);
   assert(fake.unshare_flags[1] == CLONE_NEWNS);
   assert(fake.unshare_flags[2] == CLONE_NEWPID);

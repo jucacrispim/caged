@@ -254,6 +254,14 @@ static enum caged_return phase1(const struct caged_opts *opts) {
   return CAGED_OK;
 }
 
+/* Reads CAGED_DISABLE_WARNINGS from the inherited environment, before
+   caged_replace_environ() drops it. */
+void caged_read_warning_switch(void) {
+  const char *disable = getenv("CAGED_DISABLE_WARNINGS");
+
+  caged_warnings_disabled = disable != NULL && strcmp(disable, "1") == 0;
+}
+
 /*
   The second stage: Landlock, seccomp, the inherited descriptors and the
   environment. It runs in the process that will exec the command, or in the
@@ -329,8 +337,7 @@ enum caged_return caged_finish(const struct caged_opts *opts, char ***env) {
   /* The environment is the last step so the allowed entries are computed from
      the inherited environ, which caged_replace_environ() drops. The warning
      switch is read first because it is not part of the base set. */
-  const char *disable = getenv("CAGED_DISABLE_WARNINGS");
-  caged_warnings_disabled = disable != NULL && strcmp(disable, "1") == 0;
+  caged_read_warning_switch();
   char **new_env = caged_build_env(opts);
   if (new_env == NULL) {
     return CAGED_ERR_ENV;
@@ -380,6 +387,10 @@ enum caged_return caged_setup_pid1(const struct caged_opts *opts) {
   if (r != CAGED_OK) {
     return r;
   }
+  /* Recorded before the fork: the front end warns from the supervisor's side
+     and the child never returns to it. */
+  abi_found = caged_check_abi();
+  caged_read_warning_switch();
   if (unshare(CLONE_NEWPID) < 0) {
     return CAGED_ERR_PIDNS;
   }

@@ -141,11 +141,99 @@ void test_no_args_prints_help(void) {
   assert(strstr(buf, "usage: caged") != NULL);
 }
 
+/*
+  Redirects stderr, runs report_setup_failure() and copies what it wrote. When
+  fd is >= 3 the lines go to that descriptor too, which is how --report-fd is
+  checked.
+*/
+static void capture_failure(int fd, long require_abi, enum caged_return r,
+                            char *buf, size_t size) {
+  int pipefd[2];
+  assert(pipe(pipefd) == 0);
+
+  fflush(stderr);
+  int saved = dup(STDERR_FILENO);
+  assert(saved >= 0);
+  assert(dup2(pipefd[1], STDERR_FILENO) >= 0);
+  close(pipefd[1]);
+
+  report_setup_failure(fd, require_abi, r);
+
+  fflush(stderr);
+  assert(dup2(saved, STDERR_FILENO) >= 0);
+  close(saved);
+
+  ssize_t n = read(pipefd[0], buf, size - 1);
+  if (n < 0) {
+    n = 0;
+  }
+  buf[n] = '\0';
+  close(pipefd[0]);
+}
+
+/* The message of the return code is the last line. */
+void test_report_setup_failure_plain(void) {
+  char buf[1024];
+  seccomp_detail = 0;
+  seccomp_failed_family = -1;
+  seccomp_failed_syscall = NULL;
+  abi_found = -1;
+
+  capture_failure(0, 0, CAGED_ERR_RLIMIT, buf, sizeof buf);
+  assert(strstr(buf, "error setting resource limits") != NULL);
+  assert(strstr(buf, "socket family") == NULL);
+  assert(strstr(buf, "syscall") == NULL);
+}
+
+/* Every detail the setup recorded gets its own line before the last one. */
+void test_report_setup_failure_details(void) {
+  char buf[2048];
+  seccomp_detail = -EACCES;
+  seccomp_failed_family = 17;
+  seccomp_failed_syscall = "ptrace";
+  abi_found = 6;
+
+  capture_failure(0, 9, CAGED_ERR_ABI_TOO_OLD, buf, sizeof buf);
+  assert(strstr(buf, "socket family 17") != NULL);
+  assert(strstr(buf, "syscall ptrace") != NULL);
+  assert(strstr(buf, "Landlock ABI 6, 9 required") != NULL);
+  assert(strstr(buf, "Landlock ABI too old") != NULL);
+  assert(strstr(buf, "Permission denied") != NULL);
+}
+
+/* A report descriptor gets the same lines stderr does. */
+void test_report_setup_failure_writes_to_fd(void) {
+  int out[2];
+  char buf[256];
+  char captured[256];
+
+  assert(pipe(out) == 0);
+  seccomp_detail = 0;
+  seccomp_failed_family = -1;
+  seccomp_failed_syscall = NULL;
+  abi_found = -1;
+
+  capture_failure(out[1], 0, CAGED_ERR_RLIMIT, captured, sizeof captured);
+  close(out[1]);
+
+  ssize_t n = read(out[0], buf, sizeof buf - 1);
+  if (n < 0) {
+    n = 0;
+  }
+  buf[n] = '\0';
+  close(out[0]);
+
+  assert(strstr(buf, "error setting resource limits") != NULL);
+}
+
 int main(void) {
   test_print_help();
   test_parse_help_long();
   test_parse_help_short();
   test_no_args_prints_help();
+  test_report_setup_failure_plain();
+  test_report_setup_failure_details();
+  test_report_setup_failure_writes_to_fd();
 
   printf("OK\n");
   return 0;

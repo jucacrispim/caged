@@ -69,6 +69,35 @@ void report_line(int fd, const char *line) {
   }
 }
 
+/*
+  Prints the diagnostic of a failed setup, one line per recorded detail and a
+  last one naming the return code. errno is restored from the libseccomp error
+  the setup recorded, so the last line carries the reason and not leftovers.
+*/
+void report_setup_failure(int fd, long require_abi, enum caged_return r) {
+  char line[512];
+
+  if (seccomp_detail < -1) {
+    errno = -seccomp_detail;
+  }
+  if (seccomp_failed_family >= 0) {
+    snprintf(line, sizeof line, "caged: socket family %d",
+             seccomp_failed_family);
+    report_line(fd, line);
+  }
+  if (seccomp_failed_syscall != NULL) {
+    snprintf(line, sizeof line, "caged: syscall %s", seccomp_failed_syscall);
+    report_line(fd, line);
+  }
+  if (r == CAGED_ERR_ABI_TOO_OLD) {
+    snprintf(line, sizeof line, "caged: Landlock ABI %ld, %ld required",
+             abi_found, require_abi);
+    report_line(fd, line);
+  }
+  snprintf(line, sizeof line, "%s: %s", caged_strreturn(r), strerror(errno));
+  report_line(fd, line);
+}
+
 void print_help(FILE *out) {
   fprintf(
       out,

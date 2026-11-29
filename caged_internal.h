@@ -200,6 +200,7 @@ int caged_set_limit(int resource, rlim_t value);
 int caged_apply_rlimits(long max_procs);
 int caged_close_inherited_fds(int report_fd);
 int caged_abi_satisfies(long abi, long require);
+void caged_read_warning_switch(void);
 
 /*
   The second half of the setup, shared by caged_setup and the PID 1 of a

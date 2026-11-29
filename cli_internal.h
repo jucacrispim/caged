@@ -50,4 +50,9 @@ int caged_push_env(char ***list, int *n, int *cap, const char *entry);
 int caged_push_forward(struct caged_forward_port **list, int *n, int *cap,
                        struct caged_forward_port entry);
 
+/* The supervisor of a private /proc (supervisor.c). */
+int caged_supervisor_install_handlers(void);
+void caged_supervisor_handle_signal(int sig);
+int caged_supervisor_take_signal(void);
+
 #endif

@@ -123,6 +123,29 @@ static void start_proxy(struct caged_opts *opts) {
             : EXIT_SETUP_FAILED);
 }
 
+/*
+  The two-stage path: the sandbox builds a pid namespace, this process forks
+  the PID 1 and supervises it. --private-proc is the only option that needs it.
+*/
+static int run_two_stage(struct caged_opts *opts, char **cmd) {
+  enum caged_return r = caged_setup_pid1(opts);
+
+  if (r != CAGED_OK) {
+    report_setup_failure(opts->report_fd, opts->require_abi, r);
+    return EXIT_SETUP_FAILED;
+  }
+  /* caged_setup_pid1 recorded the ABI and the warning switch before the fork,
+     so the warnings still honour CAGED_DISABLE_WARNINGS. */
+  warn_unsupported_features(abi_found);
+  int status = 0;
+  r = caged_supervise(opts, cmd, &status);
+  if (r != CAGED_OK) {
+    report_setup_failure(opts->report_fd, opts->require_abi, r);
+    return EXIT_SETUP_FAILED;
+  }
+  return status;
+}
+
 int main(int argc, char *argv[]) {
   struct caged_opts opts = {0};
   char **cmd = NULL;
@@ -140,28 +163,18 @@ int main(int argc, char *argv[]) {
 
   start_proxy(&opts);
 
+  if (opts.private_proc) {
+    int code = run_two_stage(&opts, cmd);
+    caged_opts_free(&opts);
+    return code;
+  }
+
   char **envp = NULL;
   enum caged_return r = caged_setup(&opts, &envp);
   if (r != CAGED_OK) {
-    char line[512];
-    if (seccomp_detail < -1) {
-      errno = -seccomp_detail;
-    }
-    if (seccomp_failed_family >= 0) {
-      snprintf(line, sizeof line, "caged: socket family %d",
-               seccomp_failed_family);
-      report_line(opts.report_fd, line);
-    }
-    if (seccomp_failed_syscall != NULL) {
-      snprintf(line, sizeof line, "caged: syscall %s", seccomp_failed_syscall);
-      report_line(opts.report_fd, line);
-    }
-    if (r == CAGED_ERR_ABI_TOO_OLD) {
-      snprintf(line, sizeof line, "caged: Landlock ABI %ld, %ld required",
-               abi_found, opts.require_abi);
-      report_line(opts.report_fd, line);
-    }
-    die(opts.report_fd, caged_strreturn(r));
+    report_setup_failure(opts.report_fd, opts.require_abi, r);
+    caged_opts_free(&opts);
+    return EXIT_SETUP_FAILED;
   }
 
   /* The library does not print: the warnings about what the kernel ABI

@@ -47,10 +47,10 @@ DOCS_VENV   := $(HOME)/.virtualenvs/caged-docs
 # The sandbox is split by subsystem: the setup (caged.c) drives the Landlock
 # layer, the seccomp layer, the namespaces and the environment.
 LIB_SRCS    := caged.c landlock.c seccomp.c namespaces.c env.c forward.c pid1.c
-CLI_SRCS    := cli.c
+CLI_SRCS    := cli.c supervisor.c
 HEADERS     := caged.h caged_internal.h cli.h cli_internal.h
 
-UNIT_TESTS  := test_abi test_allow_access test_parse_cmd_line test_setup test_net test_help test_seccomp_pfc test_env test_forward test_pid1
+UNIT_TESTS  := test_abi test_allow_access test_parse_cmd_line test_setup test_net test_help test_seccomp_pfc test_env test_forward test_pid1 test_supervisor
 UNIT_BINS   := $(addprefix $(BUILD_DIR)/,$(UNIT_TESTS))
 COV_BINS    := $(addprefix $(COV_DIR)/,$(UNIT_TESTS))
 SAN_BINS    := $(addprefix $(SAN_DIR)/,$(UNIT_TESTS))
@@ -64,7 +64,7 @@ SAN_OBJS    := $(addprefix $(SAN_DIR)/,$(LIB_SRCS:.c=.o) $(CLI_SRCS:.c=.o))
 COV_SOURCES := --filter 'caged\.c$$' --filter 'landlock\.c$$' \
                --filter 'seccomp\.c$$' --filter 'namespaces\.c$$' \
                --filter 'env\.c$$' --filter 'cli\.c$$' --filter 'forward\.c$$' \
-               --filter 'pid1\.c$$'
+               --filter 'pid1\.c$$' --filter 'supervisor\.c$$'
 
 # The library form: libcaged.a is the sandbox and only that (no parser, no
 # main), so a consumer that wants to embed the sandbox links it and includes

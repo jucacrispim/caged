@@ -36,4 +36,20 @@ void report_line(int fd, const char *line);
 */
 void warn_unsupported_features(long abi);
 
+/*
+  Prints the diagnostic of a failed setup: the strerror of the failure, the
+  socket family or syscall seccomp could not handle, and the ABI the kernel
+  offers against the one --require-abi asked for.
+*/
+void report_setup_failure(int fd, long require_abi, enum caged_return r);
+
+/*
+  Runs the sandbox as the supervisor of a private /proc: forks the PID 1,
+  forwards it the signals the supervisor receives and translates its exit
+  status. caged_setup_pid1 has to run first. On CAGED_OK, *status is the code
+  to terminate with.
+*/
+enum caged_return caged_supervise(const struct caged_opts *opts,
+                                  char *const cmd[], int *status);
+
 #endif
