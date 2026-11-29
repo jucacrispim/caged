@@ -1230,7 +1230,9 @@ void test_forward_port_duplicate_sandbox_port(void) {
 
 /* The list has a ceiling, and going over it is a usage error. */
 void test_forward_port_too_many(void) {
-  char *argv[2 * (CAGED_FORWARD_MAX_PORTS + 1) + 6];
+  /* 4 fixed options, two arguments per entry (one over the ceiling), "--",
+     "sh" and the NULL terminator. */
+  char *argv[4 + 2 * (CAGED_FORWARD_MAX_PORTS + 1) + 3];
   char ports[CAGED_FORWARD_MAX_PORTS + 1][8];
   struct caged_opts opts = {0};
   char **cmd = NULL;
@@ -1247,6 +1249,7 @@ void test_forward_port_too_many(void) {
   }
   argv[n++] = "--";
   argv[n++] = "sh";
+  assert(n < (int)(sizeof argv / sizeof argv[0]));
   argv[n] = NULL;
 
   assert(parse_cmd_line(n, argv, &opts, &cmd) < 0);

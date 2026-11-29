@@ -52,10 +52,15 @@
 int caged_forward_send_fd(int ctl_fd, int fd, unsigned short port) {
   struct msghdr msg = {0};
   struct iovec iov = {.iov_base = &port, .iov_len = sizeof port};
+  /*
+    CMSG_SPACE is larger than CMSG_LEN by the padding that aligns the next
+    control message. The kernel reads up to cmsg_len, but the whole buffer
+    reaches sendmsg(), so the zero initializer covers the padding.
+  */
   union {
     struct cmsghdr header;
     char buffer[CMSG_SPACE(sizeof fd)];
-  } control;
+  } control = {0};
 
   msg.msg_iov = &iov;
   msg.msg_iovlen = 1;

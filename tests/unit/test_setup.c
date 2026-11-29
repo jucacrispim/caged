@@ -545,8 +545,15 @@ void test_setup_report_fd(void) {
 void test_setup_report_fd_error(void) {
   setup_reaches_seccomp();
 
+  /*
+    A valid descriptor number that fcntl refuses. Pointing at a descriptor the
+    process does not own takes the same path, and valgrind then counts the
+    invalid fd in a syscall as an error of its own.
+  */
   struct caged_opts opts = {0};
-  opts.report_fd = 9999;
+  opts.report_fd = 4;
+  fake.fcntl_ret = -1;
+  fake.fcntl_err = EBADF;
 
   errno = 0;
   assert(caged_setup(&opts, NULL) == CAGED_ERR_REPORT_FD);
@@ -1672,7 +1679,11 @@ void test_setup_forward_channel_error(void) {
   opts.forward_ports = ports;
   opts.n_forward = 1;
   opts.loopback_only = 1;
-  opts.forward_ctl_fd = 9999;
+  /* A descriptor number the channel send refuses. A descriptor the process
+     does not own takes the same path, and valgrind counts it as an error. */
+  opts.forward_ctl_fd = 4;
+  fake.sendmsg_ret = -1;
+  fake.sendmsg_err = EBADF;
 
   assert(caged_setup(&opts, NULL) == CAGED_ERR_FORWARD_CHANNEL);
   assert(fake.create_calls_count == 0);
