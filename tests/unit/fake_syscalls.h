@@ -238,6 +238,40 @@ struct fake_context {
   unsigned long last_poll_nfds;
   int last_poll_timeout;
   int last_connect_port;
+
+  /*
+    The PID 1 of a private /proc. fork() never delegates: the default is a
+    positive pid, so a test that forgets to configure it stays in the parent,
+    and 0 is only reachable on purpose (the child path is not measured).
+  */
+  int fork_ret;
+  int fork_err;
+  int fork_calls_count;
+  /* <= 0 makes getpid() delegate to the kernel */
+  int getpid_ret;
+  /*
+    waitpid() answers from the fake. waitpid_eintr_calls calls fail with EINTR,
+    waitpid_pending_calls calls report the child still running, and the next
+    one returns waitpid_ret with waitpid_status in *status. A zero waitpid_ret
+    delegates.
+  */
+  int waitpid_ret;
+  int waitpid_err;
+  int waitpid_status;
+  int waitpid_pending_calls;
+  int waitpid_eintr_calls;
+  int waitpid_calls_count;
+  int kill_ret;
+  int kill_err;
+  int kill_calls_count;
+  int last_kill_pid;
+  int last_kill_sig;
+  int nanosleep_calls_count;
+  int sigaction_ret;
+  int sigaction_err;
+  /* fail only the Nth sigaction() call when set */
+  int sigaction_fail_at;
+  int sigaction_calls_count;
 };
 
 extern struct fake_context fake;

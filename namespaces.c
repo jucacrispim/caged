@@ -239,6 +239,7 @@ static enum caged_return caged_setup_mount_ro(const char *path) {
 enum caged_return caged_setup_namespaces(int private_tmp,
                                          const char *private_tmp_src,
                                          int private_shm, int loopback_only,
+                                         int private_proc,
                                          const char *const *mount_ro,
                                          int n_mount_ro) {
   enum caged_return r = caged_setup_userns();
@@ -246,7 +247,7 @@ enum caged_return caged_setup_namespaces(int private_tmp,
   if (r != CAGED_OK) {
     return r;
   }
-  if (private_tmp || private_shm || n_mount_ro > 0) {
+  if (private_tmp || private_shm || private_proc || n_mount_ro > 0) {
     r = caged_setup_mountns();
     if (r != CAGED_OK) {
       return r;
@@ -275,9 +276,6 @@ enum caged_return caged_setup_namespaces(int private_tmp,
     if (r != CAGED_OK) {
       return r;
     }
-  }
-  if (caged_drop_capabilities() < 0) {
-    return CAGED_ERR_CAPABILITIES;
   }
   return CAGED_OK;
 }

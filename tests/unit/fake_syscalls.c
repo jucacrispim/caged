@@ -27,6 +27,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <seccomp.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -37,6 +38,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 struct fake_context fake;
@@ -47,6 +50,7 @@ void reset_fake(void) {
       .open_ret = 9876,
       .socket_fd = 9877,
       .proc_open_fd = 9878,
+      .fork_ret = 4242,
   };
 }
 
@@ -718,4 +722,99 @@ ssize_t __wrap_recvmsg(int fd, struct msghdr *msg, int flags) {
     return fake.recvmsg_ret;
   }
   return __real_recvmsg(fd, msg, flags);
+}
+
+/*
+  The PID 1 of a private /proc. fork() never delegates: a real one inside a
+  unit test would fork the test binary, and the path below the fork ends in
+  execve. The default is a positive pid, so a test that forgets to configure it
+  stays in the parent.
+
+  getpid() delegates unless getpid_ret is positive, because the rest of the
+  library runs in the test process, which is not a PID 1.
+*/
+pid_t __wrap_fork(void) {
+  fake.fork_calls_count++;
+  if (fake.fork_ret < 0) {
+    errno = fake.fork_err;
+  }
+  return (pid_t)fake.fork_ret;
+}
+
+extern pid_t __real_getpid(void);
+
+pid_t __wrap_getpid(void) {
+  if (fake.getpid_ret > 0) {
+    return (pid_t)fake.getpid_ret;
+  }
+  return __real_getpid();
+}
+
+/*
+  waitpid() answers from the fake: waitpid_eintr_calls calls fail with EINTR,
+  waitpid_pending_calls calls report the child still running, and the next one
+  returns waitpid_ret with waitpid_status in *status. A zero waitpid_ret
+  delegates.
+*/
+extern pid_t __real_waitpid(pid_t pid, int *status, int options);
+
+pid_t __wrap_waitpid(pid_t pid, int *status, int options) {
+  fake.waitpid_calls_count++;
+  if (fake.waitpid_eintr_calls > 0) {
+    fake.waitpid_eintr_calls--;
+    errno = EINTR;
+    return -1;
+  }
+  if (fake.waitpid_pending_calls > 0) {
+    fake.waitpid_pending_calls--;
+    return 0;
+  }
+  if (fake.waitpid_ret < 0) {
+    errno = fake.waitpid_err;
+    return -1;
+  }
+  if (fake.waitpid_ret == 0) {
+    return __real_waitpid(pid, status, options);
+  }
+  if (status != NULL) {
+    *status = fake.waitpid_status;
+  }
+  return (pid_t)fake.waitpid_ret;
+}
+
+int __wrap_kill(pid_t pid, int sig) {
+  fake.kill_calls_count++;
+  fake.last_kill_pid = (int)pid;
+  fake.last_kill_sig = sig;
+  if (fake.kill_ret < 0) {
+    errno = fake.kill_err;
+    return -1;
+  }
+  return 0;
+}
+
+/* The shim ticks without sleeping, so the tests do not wait. */
+int __wrap_nanosleep(const struct timespec *req, struct timespec *rem) {
+  (void)req;
+  (void)rem;
+  fake.nanosleep_calls_count++;
+  return 0;
+}
+
+int __wrap_sigaction(int sig, const struct sigaction *act,
+                     struct sigaction *old) {
+  fake.sigaction_calls_count++;
+  if (fake.sigaction_fail_at > 0 &&
+      fake.sigaction_calls_count == fake.sigaction_fail_at) {
+    errno = fake.sigaction_err;
+    return -1;
+  }
+  if (fake.sigaction_ret < 0) {
+    errno = fake.sigaction_err;
+    return -1;
+  }
+  (void)sig;
+  (void)act;
+  (void)old;
+  return 0;
 }

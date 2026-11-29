@@ -175,22 +175,34 @@ const char *caged_strreturn(enum caged_return r) {
     return "error sending a forwarded port to the proxy";
   case CAGED_ERR_PRIVATE_PROC:
     return "private /proc needs the two-stage setup";
+  case CAGED_ERR_PIDNS:
+    return "error creating the pid namespace";
+  case CAGED_ERR_PROC:
+    return "error mounting the private /proc";
+  case CAGED_ERR_NOT_PID1:
+    return "the private /proc needs the pid 1 of its namespace";
+  case CAGED_ERR_SIGNAL:
+    return "error installing the signal handlers";
+  case CAGED_ERR_FORK:
+    return "error forking the command";
+  case CAGED_ERR_WAIT:
+    return "error waiting for the command";
   }
   return "unknown error";
 }
 
-enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
-  if (env != NULL) {
-    *env = NULL;
-  }
-  /*
-    A private /proc needs a pid namespace, and the process that mounts it has
-    to be the PID 1 of that namespace. Refusing here keeps a caller from
-    getting a sandbox that silently runs with the host's /proc.
-  */
-  if (opts->private_proc) {
-    return CAGED_ERR_PRIVATE_PROC;
-  }
+/* Whether the setup builds namespaces for the command. */
+static int needs_namespaces(const struct caged_opts *opts) {
+  return opts->loopback_only || opts->private_tmp || opts->private_shm ||
+         opts->n_mount_ro > 0 || opts->private_proc;
+}
+
+/*
+  The first stage of the setup: the descriptor it can still fail on, the
+  resource limits, the namespaces and the forwarded ports. It stops before the
+  layers that deny the syscalls it needs.
+*/
+static enum caged_return phase1(const struct caged_opts *opts) {
   /*
     The report descriptor is claimed first: it has to work when the setup
     fails, and FD_CLOEXEC has to be set before the sweep below keeps it open.
@@ -208,11 +220,11 @@ enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
     mount and the /proc writes those layers deny, and the fs policy is built
     against the /tmp and /dev/shm the command will actually see.
   */
-  if (opts->loopback_only || opts->private_tmp || opts->private_shm ||
-      opts->n_mount_ro > 0) {
+  if (needs_namespaces(opts)) {
     enum caged_return ns = caged_setup_namespaces(
         opts->private_tmp, opts->private_tmp_src, opts->private_shm,
-        opts->loopback_only, opts->mount_ro, opts->n_mount_ro);
+        opts->loopback_only, opts->private_proc, opts->mount_ro,
+        opts->n_mount_ro);
     if (ns != CAGED_OK) {
       return ns;
     }
@@ -239,6 +251,15 @@ enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
       return fwd;
     }
   }
+  return CAGED_OK;
+}
+
+/*
+  The second stage: Landlock, seccomp, the inherited descriptors and the
+  environment. It runs in the process that will exec the command, or in the
+  PID 1 of a private /proc.
+*/
+enum caged_return caged_finish(const struct caged_opts *opts, char ***env) {
   long abi = caged_check_abi();
   abi_found = abi;
   if (abi < 1) {
@@ -263,6 +284,13 @@ enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
   int ruleset = (int)ruleset_ret;
   for (int k = 0; k < opts->n_r; k++) {
     if (caged_allow_read_access(ruleset, opts->r_dir[k]) < 0) {
+      return CAGED_ERR_READ_ACCESS;
+    }
+  }
+  /* The private /proc replaces the host's directory, so it carries its own
+     read grant: a rule on /proc without the mount would name the wrong one. */
+  if (opts->private_proc) {
+    if (caged_allow_read_access(ruleset, CAGED_PRIVATE_PROC) < 0) {
       return CAGED_ERR_READ_ACCESS;
     }
   }
@@ -312,6 +340,48 @@ enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
     *env = new_env;
   } else {
     free(new_env);
+  }
+  return CAGED_OK;
+}
+
+enum caged_return caged_setup(const struct caged_opts *opts, char ***env) {
+  if (env != NULL) {
+    *env = NULL;
+  }
+  /*
+    A private /proc needs a pid namespace, and the process that mounts it has
+    to be the PID 1 of that namespace. Refusing here keeps a caller from
+    getting a sandbox that silently runs with the host's /proc.
+  */
+  if (opts->private_proc) {
+    return CAGED_ERR_PRIVATE_PROC;
+  }
+  enum caged_return r = phase1(opts);
+  if (r != CAGED_OK) {
+    return r;
+  }
+  if (needs_namespaces(opts) && caged_drop_capabilities() < 0) {
+    return CAGED_ERR_CAPABILITIES;
+  }
+  return caged_finish(opts, env);
+}
+
+/*
+  The first stage of a private /proc: what caged_setup does, without the
+  capability drop and without the second stage, plus the pid namespace the
+  caller forks into. The drop waits for the PID 1, which needs CAP_SYS_ADMIN
+  to mount the procfs.
+*/
+enum caged_return caged_setup_pid1(const struct caged_opts *opts) {
+  if (!opts->private_proc) {
+    return CAGED_ERR_PIDNS;
+  }
+  enum caged_return r = phase1(opts);
+  if (r != CAGED_OK) {
+    return r;
+  }
+  if (unshare(CLONE_NEWPID) < 0) {
+    return CAGED_ERR_PIDNS;
   }
   return CAGED_OK;
 }

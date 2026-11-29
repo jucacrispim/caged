@@ -1514,6 +1514,12 @@ void test_strreturn(void) {
       CAGED_ERR_FORWARD,
       CAGED_ERR_FORWARD_CHANNEL,
       CAGED_ERR_PRIVATE_PROC,
+      CAGED_ERR_PIDNS,
+      CAGED_ERR_PROC,
+      CAGED_ERR_NOT_PID1,
+      CAGED_ERR_SIGNAL,
+      CAGED_ERR_FORK,
+      CAGED_ERR_WAIT,
   };
   for (size_t i = 0; i < sizeof codes / sizeof codes[0]; i++) {
     const char *msg = caged_strreturn(codes[i]);
@@ -1726,6 +1732,61 @@ void test_setup_private_proc_rejected(void) {
   assert(fake.create_calls_count == 0);
 }
 
+/* caged_setup_pid1 is the first stage of a private /proc: the namespaces,
+   including the mount namespace the procfs needs, and the pid namespace. */
+void test_setup_pid1_requires_private_proc(void) {
+  reset_fake();
+
+  struct caged_opts opts = {0};
+
+  assert(caged_setup_pid1(&opts) == CAGED_ERR_PIDNS);
+  assert(fake.unshare_calls_count == 0);
+}
+
+void test_setup_pid1_userns_error(void) {
+  reset_fake();
+  fake.unshare_ret = -1;
+  fake.unshare_err = EPERM;
+  fake.unshare_fail_at = 1;
+
+  struct caged_opts opts = {0};
+  opts.private_proc = 1;
+
+  assert(caged_setup_pid1(&opts) == CAGED_ERR_USERNS_UNAVAILABLE);
+  assert(fake.unshare_calls_count == 1);
+}
+
+void test_setup_pid1_unshare_error(void) {
+  reset_fake();
+  fake.unshare_ret = -1;
+  fake.unshare_err = EPERM;
+  fake.unshare_fail_at = 3;
+
+  struct caged_opts opts = {0};
+  opts.private_proc = 1;
+
+  assert(caged_setup_pid1(&opts) == CAGED_ERR_PIDNS);
+  assert(fake.unshare_flags[2] == CLONE_NEWPID);
+  assert(fake.create_calls_count == 0);
+}
+
+/* The mount namespace is built even without --private-tmp, and the capability
+   drop waits for the PID 1, which needs CAP_SYS_ADMIN to mount the procfs. */
+void test_setup_pid1_ok(void) {
+  reset_fake();
+
+  struct caged_opts opts = {0};
+  opts.private_proc = 1;
+
+  assert(caged_setup_pid1(&opts) == CAGED_OK);
+  assert(fake.unshare_calls_count == 3);
+  assert(fake.unshare_flags[0] == CLONE_NEWUSER);
+  assert(fake.unshare_flags[1] == CLONE_NEWNS);
+  assert(fake.unshare_flags[2] == CLONE_NEWPID);
+  assert(fake.create_calls_count == 0);
+  assert(fake.capset_calls_count == 0);
+}
+
 int main(void) {
   test_setup_mount_ro();
   test_setup_forward_without_loopback();
@@ -1733,6 +1794,10 @@ int main(void) {
   test_setup_forward_channel_error();
   test_setup_forward_ok();
   test_setup_private_proc_rejected();
+  test_setup_pid1_requires_private_proc();
+  test_setup_pid1_userns_error();
+  test_setup_pid1_unshare_error();
+  test_setup_pid1_ok();
   test_setup_ok();
   test_setup_released_net_general();
   test_setup_net_port_rules();

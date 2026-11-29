@@ -109,6 +109,13 @@
 #define CAGED_PRIVATE_SHM "/dev/shm"
 #define CAGED_PRIVATE_TMPFS_OPTS "mode=1777,size=1g"
 
+/* The directory --private-proc mounts a fresh procfs on. */
+#define CAGED_PRIVATE_PROC "/proc"
+
+/* The status a caged failure exits with. 125 for the front end and for the
+   fork that runs the command, whose exec can fail after the setup. */
+#define CAGED_EXIT_SETUP_FAILED 125
+
 /*
   The Landlock layer. The masks above are what the setup asks the kernel to
   handle. The getters drop the bits a given ABI does not know.
@@ -183,14 +190,32 @@ enum caged_return caged_setup_netns(void);
 enum caged_return caged_setup_namespaces(int private_tmp,
                                         const char *private_tmp_src,
                                         int private_shm, int loopback_only,
+                                        int private_proc,
                                         const char *const *mount_ro,
                                         int n_mount_ro);
+
 
 /* Steps of the setup that do not belong to a single subsystem. */
 int caged_set_limit(int resource, rlim_t value);
 int caged_apply_rlimits(long max_procs);
 int caged_close_inherited_fds(int report_fd);
 int caged_abi_satisfies(long abi, long require);
+
+/*
+  The second half of the setup, shared by caged_setup and the PID 1 of a
+  private /proc: Landlock, seccomp, the inherited descriptors and the
+  environment.
+*/
+enum caged_return caged_finish(const struct caged_opts *opts, char ***env);
+
+/* The private /proc and the init of its pid namespace (pid1.c). */
+int caged_mount_private_proc(void);
+enum caged_return caged_pid1_setup(const struct caged_opts *opts, char ***env);
+void caged_pid1_handle_signal(int sig);
+int caged_pid1_take_signal(void);
+int caged_pid1_install_handlers(void);
+int caged_status_from_wait(int status);
+enum caged_return caged_shim_loop(pid_t child, int *status);
 
 /* The --forward-port proxy (forward.c). */
 #define CAGED_FORWARD_BACKLOG 128

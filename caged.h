@@ -85,6 +85,12 @@ enum caged_return {
   CAGED_ERR_FORWARD,
   CAGED_ERR_FORWARD_CHANNEL,
   CAGED_ERR_PRIVATE_PROC,
+  CAGED_ERR_PIDNS,
+  CAGED_ERR_PROC,
+  CAGED_ERR_NOT_PID1,
+  CAGED_ERR_SIGNAL,
+  CAGED_ERR_FORK,
+  CAGED_ERR_WAIT,
 };
 
 /*
@@ -229,6 +235,27 @@ const char *caged_strreturn(enum caged_return r);
   NULL on every failure path.
 */
 enum caged_return caged_setup(const struct caged_opts *opts, char ***env);
+
+/*
+  The two-stage entry point, the only one that can honour --private-proc.
+
+  A procfs can be mounted only by the PID 1 of a pid namespace, and a pid
+  namespace moves only the children created after it. The caller therefore
+  forks between the two calls, and the child is the PID 1.
+
+  caged_setup_pid1 builds everything caged_setup builds, including the
+  namespaces, and then unshares the pid namespace. It runs in the process that
+  is about to fork, which keeps the capabilities the private mount needs.
+
+  caged_run_as_pid1 runs in that child. It mounts the private /proc, drops the
+  capabilities, installs Landlock and seccomp, forks the command and forwards
+  the signals to it. On CAGED_OK, *status holds the code the caller terminates
+  with: a command killed by signal N becomes 128 + N, because a PID 1 cannot
+  re-raise a signal against itself.
+*/
+enum caged_return caged_setup_pid1(const struct caged_opts *opts);
+enum caged_return caged_run_as_pid1(const struct caged_opts *opts,
+                                    char *const cmd[], int *status);
 
 /* Releases the memory held by the lists of a caged_opts. */
 void caged_opts_free(struct caged_opts *opts);
