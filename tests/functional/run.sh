@@ -835,8 +835,12 @@ test_private_proc_sigterm_reaches_the_command() {
   if ! skip_no_private_proc "private-proc: SIGTERM reaches the command"; then
     return
   fi
+  # The trap only runs while the shell is busy in a foreground command.
+  # `sleep 30 & wait` would also do it, but dash redirects the stdin of a
+  # background job from /dev/null, which the cage does not grant: the job dies
+  # before the signal arrives and the shell exits 0.
   CAGED_DISABLE_WARNINGS=1 $CAGED $RO --private-proc -- \
-      sh -c 'trap "exit 7" TERM; sleep 30 & wait' 2>/dev/null &
+      sh -c 'trap "exit 7" TERM; while :; do sleep 0.05; done' 2>/dev/null &
   cage=$!
   sleep 1
   kill -TERM "$cage" 2>/dev/null
@@ -849,8 +853,11 @@ test_private_proc_sigint_reaches_the_command() {
   if ! skip_no_private_proc "private-proc: SIGINT reaches the command"; then
     return
   fi
-  CAGED_DISABLE_WARNINGS=1 $CAGED $RO --private-proc -- \
-      sh -c 'trap "exit 9" INT; sleep 30 & wait' 2>/dev/null &
+  # Ctrl-C is the same path with SIGINT. --default-signal undoes the
+  # disposition the test shell gives a background job: SIGINT ignored, which
+  # survives exec and keeps the trap from being installed at all.
+  env --default-signal=INT CAGED_DISABLE_WARNINGS=1 $CAGED $RO --private-proc -- \
+      sh -c 'trap "exit 9" INT; while :; do sleep 0.05; done' 2>/dev/null &
   cage=$!
   sleep 1
   kill -INT "$cage" 2>/dev/null
